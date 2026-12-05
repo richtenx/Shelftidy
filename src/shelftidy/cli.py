@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.progress import DownloadColumn, Progress
 
 from shelftidy import __version__, scanner
+from shelftidy.bookcache import BookCache
 from shelftidy.changelog import open_in_text_editor, write_change_log
 from shelftidy.display import (
     count,
@@ -30,9 +31,9 @@ from shelftidy.display import (
 )
 from shelftidy.executor import execute, same_drive
 from shelftidy.export import write_plan_csv
-from shelftidy.metadata import Book, add_online_details, describe_book
+from shelftidy.metadata import Book, add_online_details, describe_book, unify_series
 from shelftidy.openlibrary import Cache, OpenLibrary
-from shelftidy.planner import Plan, make_plan
+from shelftidy.planner import BookPlan, Move, Plan, make_plan
 from shelftidy.presets import (
     DEFAULT_PRESET,
     EXAMPLE_BOOKS,
@@ -278,6 +279,7 @@ def organise(
         task = progress.add_task(f"{verb[:-1]}ing...", total=size)
         result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n), move=move)
     print_run_result(console, result, moved=move)
+    _remember_organised(result.books_done, plan.destination, online)
     _show_change_log(console, result.log_path, open_log)
     if result.errors:
         raise typer.Exit(code=1)
@@ -474,28 +476,75 @@ def _read_library(
 ) -> tuple[list[Book], list[scanner.Problem]]:
     """Find the books in ``root`` and work out their details, with progress shown.
 
-    With ``online``, Open Library is asked too (see metadata.add_online_details).
+    Books seen before, unchanged, are remembered (see bookcache.py) instead of being
+    worked out again. With ``online``, the others are looked up on Open Library too
+    (see metadata.add_online_details).
     """
     with console.status("Looking for audiobooks..."):
         result = scanner.scan(root, album_of=read_album)
-    books = []
+    remembered = BookCache()
+    books: list[Book] = []
+    fresh: list[int] = []  # which books had to be worked out this time
+    library = None
     with Progress(transient=True, console=console) as progress:
         for found in progress.track(result.books, description="Reading tags..."):
-            books.append(describe_book(found, root))
-        if online and books:
+            details = remembered.get(found.files, root, online)
+            if details is None:
+                fresh.append(len(books))
+                books.append(describe_book(found, root))
+            else:
+                books.append(Book(found, details))
+        if online and fresh:
             cache = Cache()
             library = OpenLibrary(cache)
-            task = progress.add_task("Looking books up on Open Library...", total=len(books))
-            books = add_online_details(books, library.find_work, lambda: progress.advance(task))
+            task = progress.add_task("Looking books up on Open Library...", total=len(fresh))
+            looked_up = add_online_details(
+                [books[i] for i in fresh], library.find_work, lambda: progress.advance(task)
+            )
+            for i, book in zip(fresh, looked_up, strict=True):
+                books[i] = book
+            books = unify_series(books)
             cache.save()
-    if online and books and library.busy:
+    # Remember the new ones, unless Open Library couldn't be asked about them.
+    if not (library and library.unreachable):
+        for i in fresh:
+            remembered.put(books[i].found.files, root, online, books[i].details)
+    remembered.save()
+
+    if len(fresh) < len(books):
+        known = len(books) - len(fresh)
+        console.print(
+            f"[dim]{count(known, 'book')} remembered from before (unchanged), "
+            "so not read again.[/dim]"
+        )
+    if library and library.busy:
         console.print(
             "[yellow]Open Library is busy and asked Shelftidy to wait, so some books "
             "weren't looked up.[/yellow] Try again later, or use --offline."
         )
-    elif online and books and library.unreachable:
+    elif library and library.unreachable:
         console.print(
             "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
             "Check your internet connection, or use --offline."
         )
     return books, result.problems
+
+
+def _remember_organised(books_done: list[BookPlan], destination: Path, online: bool) -> None:
+    """Remember each organised book in its new place, so the tidy library scans quickly."""
+    remembered = BookCache()
+    for book_plan in books_done:
+        new_files = [_new_place(file, book_plan.moves) for file in book_plan.book.found.files]
+        if all(new_files):
+            remembered.put(new_files, destination, online, book_plan.book.details)
+    remembered.save()
+
+
+def _new_place(file: Path, moves: list[Move]) -> Path | None:
+    """Where ``file`` went: moved itself, or inside a folder that was moved."""
+    for move in moves:
+        if move.source == file:
+            return move.target
+        if move.source in file.parents:
+            return move.target / file.relative_to(move.source)
+    return None

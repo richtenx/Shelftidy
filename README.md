@@ -286,6 +286,16 @@ shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{tit
 book goes with it when its name matches the book. A book folder moves with everything
 in it.
 
+**Books it has seen before are remembered.** Reading every file's tags and asking
+Open Library takes time, so Shelftidy remembers each book's details on your
+computer. After `organise`, it also remembers each book in its new place. The next
+`scan`, `preview` or `organise` of the same books (including your tidy library)
+skips them and says how many it remembered. A book is read again if any of its
+files has changed (editing tags changes a file's date), moved or been renamed, or
+after Shelftidy is updated. Books not seen for 180 days are forgotten. To make
+Shelftidy forget everything, delete `books.json` in its cache folder
+(`%LOCALAPPDATA%\shelftidy\Cache` on Windows, `~/Library/Caches/shelftidy` on a Mac).
+
 **Names are made safe** for both Windows and macOS: characters like `: ? * " < > |`
 are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves (like
 `CON`) are changed, and paths too long for Windows are flagged.
@@ -407,6 +417,7 @@ How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
 | `names.py` | Reads details from folder and file names |
 | `metadata.py` | Combines tags, names and parent folders (and Open Library's answers) |
 | `openlibrary.py` | Looks books up on Open Library |
+| `bookcache.py` | Remembers books already worked out, so the next run is quicker |
 | `template.py`, `presets.py` | Turn a book's details into a folder path |
 | `sanitize.py` | Makes names safe on Windows and macOS |
 | `planner.py` | Works out where everything goes and spots conflicts |

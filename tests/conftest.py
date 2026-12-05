@@ -43,6 +43,7 @@ def no_internet(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("SHELFTIDY_CONTACT", raising=False)  # the computer's own setting
     cache = tmp_path_factory.mktemp("cache")  # apart from tmp_path, which tests inspect
     monkeypatch.setattr("shelftidy.openlibrary.user_cache_dir", lambda *a, **k: str(cache))
+    monkeypatch.setattr("shelftidy.bookcache.user_cache_dir", lambda *a, **k: str(cache))
 
     # The commands look books up online by default: in tests they get an Open
     # Library that knows no books, so they behave as they would offline.
