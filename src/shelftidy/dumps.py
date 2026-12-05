@@ -354,19 +354,21 @@ def build(
     building = folder / (DB_NAME + BUILDING_SUFFIX)
     temp = folder / TEMP_FOLDER
     month = DUMP_NAME.match(files["works"].name)["month"]
-    building.unlink(missing_ok=True)
     temp.mkdir(exist_ok=True)
     limit = memory_limit or default_memory_limit()
     # On disk, not in memory: DuckDB moves what doesn't fit in ``limit`` to disk.
-    con = duckdb.connect(
-        str(temp / "build.duckdb"),
-        config={
+    con = _open_build_database(
+        duckdb,
+        temp / "build.duckdb",
+        {
             "memory_limit": limit,
             "threads": threads_for(limit),
             "temp_directory": str(temp / "spill"),
             "preserve_insertion_order": "false",
         },
     )
+    # Only now, with this build's database open, is it safe to clear up.
+    building.unlink(missing_ok=True)
     try:
         _transform(con, files, min_editions, keep_english, sample, stage)
         stage("Writing the local copy")
@@ -383,6 +385,31 @@ def build(
     finally:
         shutil.rmtree(temp, ignore_errors=True)
     return BuildResult(target, rows, target.stat().st_size, month)
+
+
+def _open_build_database(duckdb, path: Path, config: dict[str, str]):
+    """Open the build's working database, starting afresh.
+
+    Only one build can use it at a time: if another build (in another window,
+    say) is using this folder, this stops with a message instead of touching
+    that build's files. What a stopped or killed build left behind is deleted.
+    """
+    try:
+        con = duckdb.connect(str(path), config=config)
+    except duckdb.IOException as error:
+        text = str(error).casefold()
+        if any(sign in text for sign in ("another process", "lock", "already open")):
+            raise DumpError(
+                f"Another build of the local copy is already running in {path.parent.parent}. "
+                "Wait for it to finish, or stop it, then try again."
+            ) from None
+        raise
+    if con.execute("SELECT count(*) FROM duckdb_tables()").fetchone()[0]:
+        con.close()  # left over from a build that was stopped: start again
+        for leftover in (path, path.with_name(path.name + ".wal")):
+            leftover.unlink(missing_ok=True)
+        con = duckdb.connect(str(path), config=config)
+    return con
 
 
 def _source(path: Path | None, sample: int | None) -> str:

@@ -728,3 +728,55 @@ def test_a_failed_build_says_which_stage_and_what_to_try(place, monkeypatch):
 @pytest.mark.parametrize(("limit", "expected"), [("8GB", "2GB"), ("2GB", "1GB"), ("lots", "1GB")])
 def test_writing_uses_less_memory(limit, expected):
     assert dumps.export_memory_limit(limit) == expected
+
+
+def test_a_second_build_in_the_same_folder_leaves_the_first_alone(tmp_path):
+    import subprocess
+    import sys
+
+    temp = tmp_path / dumps.TEMP_FOLDER
+    temp.mkdir()
+    in_progress = tmp_path / (DB_NAME + dumps.BUILDING_SUFFIX)
+    in_progress.write_bytes(b"the other build's work")
+    holder = subprocess.Popen(  # another build, in another window
+        [
+            sys.executable,
+            "-c",
+            "import duckdb, sys; con = duckdb.connect(sys.argv[1]); print('ready', flush=True); "
+            "sys.stdin.read()",
+            str(temp / "build.duckdb"),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        with pytest.raises(DumpError, match="Another build of the local copy is already running"):
+            build(fixture_files(), tmp_path)
+        assert in_progress.read_bytes() == b"the other build's work"
+        assert (temp / "build.duckdb").exists()
+    finally:
+        holder.communicate("")
+
+
+def test_a_build_starts_afresh_after_one_was_killed(tmp_path):
+    import duckdb
+
+    temp = tmp_path / dumps.TEMP_FOLDER
+    temp.mkdir()
+    con = duckdb.connect(str(temp / "build.duckdb"))
+    con.execute("CREATE TABLE authors AS SELECT 1 AS half_done")  # left by a killed build
+    con.close()
+    (tmp_path / (DB_NAME + dumps.BUILDING_SUFFIX)).write_bytes(b"half written")
+    assert build(fixture_files(), tmp_path).rows == len(KEPT)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [DB_NAME]
+
+
+def test_the_command_explains_another_build_is_running(place, monkeypatch):
+    def busy(*args, **kwargs):
+        raise DumpError("Another build of the local copy is already running in a folder.")
+
+    monkeypatch.setattr(dumps, "build", busy)
+    result = invoke("dumps", "build", str(FIXTURES), "--folder", str(place), code=1)
+    assert "Another build of the local copy is already running" in result.output
