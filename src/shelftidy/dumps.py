@@ -576,8 +576,9 @@ def _export(con, building, month, min_editions, keep_english, sample, on_rows) -
         }
         db.executemany("INSERT INTO info VALUES (?, ?)", info.items())
         db.commit()
-        db.execute("ANALYZE")
-        db.commit()
+        # No ANALYZE: searches go straight to the full-text index, so SQLite's
+        # statistics wouldn't help, and gathering them reads the whole file in
+        # small random pieces, which takes hours on a USB hard disk.
     finally:
         db.close()
     return done
