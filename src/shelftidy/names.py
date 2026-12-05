@@ -135,6 +135,20 @@ def normalise_author(author: str) -> str:
     return author
 
 
+def remove_junk(text: str) -> str:
+    """Remove junk like "(Unabridged)" or "[MP3]" from a tag value, keeping the rest.
+
+    Unlike ``parse_name`` this doesn't split anything up, so "Dune: Book One" and
+    "Dune (Dramatised)" stay as they are.
+    """
+
+    def drop_junk(match: re.Match[str]) -> str:
+        inside = (match.group(1) or match.group(2) or "").strip()
+        return " " if not inside or _JUNK.match(inside) else match.group(0)
+
+    return _SPACES.sub(" ", _BRACKETS.sub(drop_junk, text)).strip()
+
+
 def format_number(number: str) -> str:
     """Remove leading zeros from a series number: "02" -> "2", "01.5" -> "1.5"."""
     whole, dot, fraction = number.partition(".")

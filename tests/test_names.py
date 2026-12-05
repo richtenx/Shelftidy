@@ -8,6 +8,7 @@ from shelftidy.names import (
     normalise_author,
     parse_file_name,
     parse_name,
+    remove_junk,
 )
 
 # Each pair is (folder name, what we expect to work out from it).
@@ -170,3 +171,19 @@ def test_normalise_author(raw, expected):
 )
 def test_format_number(raw, expected):
     assert format_number(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Dune (Unabridged)", "Dune"),
+        ("Dune [MP3] (64k)", "Dune"),
+        ("Dune: Book One", "Dune: Book One"),  # not split up like a folder name
+        ("Dune - Part 1", "Dune - Part 1"),
+        ("Dune (Dramatised)", "Dune (Dramatised)"),  # not junk, so kept
+        ("Dune ()", "Dune"),
+        ("(Unabridged)", ""),
+    ],
+)
+def test_remove_junk(raw, expected):
+    assert remove_junk(raw) == expected
