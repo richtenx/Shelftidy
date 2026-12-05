@@ -1,66 +1,170 @@
 # Shelftidy
 
-Shelftidy is an audiobook organiser to help users organise their audiobooks, podcasts and other audio media by author, series, genre and other categories.
+[![Tests](https://github.com/richtenx/Shelftidy/actions/workflows/tests.yml/badge.svg)](https://github.com/richtenx/Shelftidy/actions/workflows/tests.yml)
 
-> **Status:** early development. It can preview, copy or move books into tidy folders, and undo a run.
+Shelftidy sorts a messy folder of audiobooks into tidy folders, such as
+`Author/Series/Vol 1 - Title`, ready for Audiobookshelf or any audiobook player.
+It works on Windows and macOS, from the command line.
 
-## Usage so far
-
-```
-uv run shelftidy scan "D:\Audiobooks"   # list the books found and what was worked out (read-only)
-uv run shelftidy presets                # see the built-in folder layouts
-
-# where every book would go, and anything in the way (read-only)
-uv run shelftidy preview "D:\Audiobooks" "D:\Library"
-uv run shelftidy preview "D:\Audiobooks" "D:\Library" --preset author-series
-uv run shelftidy preview "D:\Audiobooks" "D:\Library" --template "{author}/{title}"
-uv run shelftidy preview "D:\Audiobooks" "D:\Library" --csv plan.csv   # also save it for Excel
-```
-
-The destination can be the same folder as the source, to tidy a library where it is.
-Books that would clash with something (a folder that already exists, two books
-aiming for the same place...) are listed as conflicts and will be skipped: Shelftidy
-never overwrites anything.
-
-When the preview looks right, copy the books into place:
+It always shows you exactly what it will do first, and only copies or moves
+anything after you type `y`. It never overwrites or deletes your files, and every
+run can be undone.
 
 ```
-uv run shelftidy organise "D:\Audiobooks" "D:\Library"
+Garth Nix - Old Kingdom 1 - Sabriel  Pt.1 Part 1 of 5.mp3   ─┐
+Garth Nix - Old Kingdom 1 - Sabriel  Pt.1 Part 2 of 5.mp3    ├─>  Garth Nix/Old Kingdom/Vol 1 - Sabriel/
+cover - Garth Nix - Old Kingdom 1 - Sabriel.jpg             ─┘
+The Trial.m4b, B0348_Trial_ebook.pdf                        ──>  Franz Kafka/2011 - The Trial {Todd McLaren}/
 ```
 
-This shows the same preview, then asks `Copy 16 books (387 files, 8.2 GB) to D:\Library? [y/N]`.
-Nothing happens unless you type `y`; there is no option to skip the question. Your
-original files are never changed. Every file copied is recorded straight away in
-`D:\Library\.shelftidy\runs\<run id>.jsonl`, so a run can be undone later (even one
-that was interrupted).
+> **Status:** early development (version 0.1). Everything below works, but try it on
+> a copy of a few books before your whole library.
 
-To move the files instead of copying them, add `--move`:
+## Install
 
-```
-uv run shelftidy organise "D:\Audiobooks" "D:\Library" --move
-```
-
-On the same drive a move is instant and needs no extra space. To another drive, each
-file is copied first and the original is only removed once the copy is complete.
-Folders left empty by the move are removed (the folder you scanned is always kept).
-
-To see past runs, or undo one:
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs
+the right Python for you. Then:
 
 ```
-uv run shelftidy history "D:\Library"
-uv run shelftidy undo "D:\Library"                    # the latest run
-uv run shelftidy undo "D:\Library" 20261205-060628    # a particular run
+uv tool install git+https://github.com/richtenx/Shelftidy
 ```
 
-Undo also shows what it will do and asks first. Undoing a move puts every file back
-where it was. Undoing a copy never deletes anything: the copies are moved into `D:\Library\.shelftidy\trash\<run id>\`, which you can empty yourself
-once you're sure. A copy you've changed since is left where it is, and only empty
-folders that Shelftidy created are removed.
+Now `shelftidy` works in any terminal. To update later: `uv tool upgrade shelftidy`.
 
-To try it on a safe, made-up library first:
+## Quick start
+
+The examples use Windows paths; on a Mac use paths like `~/Audiobooks`. Put a path
+in quotes if it has spaces.
+
+**1. See what Shelftidy finds** (only reads your files):
 
 ```
-uv run python scripts/make_demo_library.py
+shelftidy scan "D:\Audiobooks"
+```
+
+For every book it lists the title, author, series and so on, and where each detail
+came from (the file's tags, its folder name or its file name). Fix any surprises in
+your tags before going on.
+
+**2. Preview where everything would go** (still only reads):
+
+```
+shelftidy preview "D:\Audiobooks" "D:\Library"
+```
+
+The second folder is where the tidy library goes. It can be a new folder, an existing
+library, or the same folder as the first, to tidy a library where it is. Add
+`--csv plan.csv` to also save the plan as a spreadsheet.
+
+**3. Copy (or move) the books into place:**
+
+```
+shelftidy organise "D:\Audiobooks" "D:\Library"
+shelftidy organise "D:\Audiobooks" "D:\Library" --move
+```
+
+This shows the same preview, then asks, for example,
+`Copy 16 books (387 files, 8.2 GB) to D:\Library? [y/N]`. Nothing happens unless you
+type `y`, and there is no option to skip the question.
+
+**4. Changed your mind? Undo it:**
+
+```
+shelftidy history "D:\Library"                     # list the runs
+shelftidy undo "D:\Library"                        # undo the latest run
+shelftidy undo "D:\Library" 20261205-060628        # or a particular one
+```
+
+## Folder layouts
+
+Choose a layout with `--preset NAME`, or write your own with `--template "..."`
+(both work with `preview` and `organise`). `shelftidy presets` shows them all with examples.
+
+| Preset | Example |
+|---|---|
+| `audiobookshelf` (default) | `Frank Herbert/Dune/Vol 2 - 1969 - Dune Messiah {Scott Brick}` |
+| `author` | `Frank Herbert/Dune Messiah` |
+| `author-series` | `Frank Herbert/Dune/2 - Dune Messiah` |
+| `genre` | `Science Fiction/Frank Herbert/Dune Messiah` |
+| `narrator` | `Scott Brick/Frank Herbert/Dune Messiah` |
+
+The `audiobookshelf` preset follows
+[Audiobookshelf's folder naming](https://www.audiobookshelf.org/docs/documentation/libraries/book-library/directory-structure),
+so it can read the series, volume, year and narrator straight from the folders.
+
+### Writing your own template
+
+- Fields: `{author}`, `{title}`, `{series}`, `{series_number}`, `{narrator}`,
+  `{genre}`, `{year}`. A `/` starts a new folder level.
+- `[ ... ]` is an optional part: it's only included when every field inside it is
+  known. `{author}/[{series}/]{title}` puts books without a series straight under
+  the author.
+- A missing field outside `[ ]` becomes "Unknown Author", "Unknown Genre" and so on.
+- `{{`, `}}`, `[[` and `]]` give a literal `{`, `}`, `[` or `]`.
+- `{title}` must always be there.
+
+Try one out before using it:
+
+```
+shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{title}"
+```
+
+## How it works out what's what
+
+**What counts as one book:**
+
+- A folder of audio files (`.mp3`, `.m4b`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`,
+  `.wma`) is one book, including its `CD1`, `Disc 2`... subfolders.
+- A loose `.m4b` or `.m4a` file is a book by itself.
+- Loose `.mp3`-style files are grouped by their album tag (ignoring "Part 1" and
+  "(Unabridged)" differences). A lone file without a track number in its name is a
+  book by itself.
+- Folders called things like `Audiobooks`, `Downloads` or `Unsorted` are just
+  containers, never a book or an author.
+- Anything unclear (loose numbered files with no album tag, a folder mixing `.m4b` and
+  `.mp3` files) is listed as a problem and left alone.
+
+**Where the details come from**, best first:
+
+1. The file's tags (album, artist, narrator, series, genre, year), read with
+   [mutagen](https://mutagen.readthedocs.io/). Tags like
+   `A Court of Mist and Fury: Part 1 (A Court of Thorns and Roses #2) (Unabridged)` are
+   picked apart into title, series and number.
+2. The book's folder or file name, such as `Frank Herbert - Dune 02 - Dune Messiah (1969)`.
+3. Its parent folders, such as `Frank Herbert/Dune/` for the author and series.
+
+**Extras travel with their book.** A cover, `.cue`, `.nfo` or `.pdf` next to a loose
+book goes with it when its name matches the book. A book folder moves with everything
+in it.
+
+**Names are made safe** for both Windows and macOS: characters like `: ? * " < > |`
+are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves (like
+`CON`) are changed, and paths too long for Windows are flagged.
+
+## Safety
+
+- **Preview first, always.** `organise` shows the full plan and only starts after you
+  type `y`. `scan` and `preview` never change anything.
+- **Nothing is overwritten.** A book whose folder already exists, or that would clash
+  with another book, is listed as a conflict and skipped. Each file is written under
+  a temporary name and only renamed once it's complete.
+- **Nothing is deleted.** Copying leaves your originals alone. Moving only removes an
+  original once it's safely in its new place (on the same drive, it's a simple rename).
+- **Everything is logged as it happens**, in `Library/.shelftidy/runs/`, one line per
+  file, saved before the next file starts. Even a run that was interrupted (a crash,
+  a closed window, a power cut) can be undone.
+- **Undo is careful too.** Undoing a move puts every file back. Undoing a copy moves
+  the copies into `Library/.shelftidy/trash/<run id>/` for you to empty yourself. A
+  file you've changed since the run is left where it is, and only empty folders that
+  Shelftidy created are removed.
+
+## Try it on a made-up library
+
+If you've cloned this repository, you can try every command on a small fake library
+first:
+
+```
+uv run python scripts/make_demo_library.py      # creates sandbox/demo-library
 uv run shelftidy scan sandbox/demo-library
 uv run shelftidy preview sandbox/demo-library sandbox/organised
 uv run shelftidy organise sandbox/demo-library sandbox/organised
@@ -69,15 +173,34 @@ uv run shelftidy undo sandbox/organised
 
 ## Development
 
-You need [uv](https://docs.astral.sh/uv/). It installs the right Python and all libraries for you.
-
 ```
+git clone https://github.com/richtenx/Shelftidy
+cd Shelftidy
 uv sync                     # set up the environment (first time, or after pulling changes)
-uv run shelftidy --version  # run the tool
+uv run shelftidy --version  # run the tool from the source code
 uv run pytest               # run the tests
 uv run ruff check           # look for mistakes
 uv run ruff format          # tidy the code layout
 ```
+
+Every push is tested on Windows and macOS with Python 3.12 and 3.14 by
+[GitHub Actions](.github/workflows/tests.yml).
+
+How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
+`executor.py`:
+
+| File | Job |
+|---|---|
+| `scanner.py` | Decides which files make up each book |
+| `tags.py` | Reads tags from the audio files |
+| `names.py` | Reads details from folder and file names |
+| `metadata.py` | Combines tags, names and parent folders |
+| `template.py`, `presets.py` | Turn a book's details into a folder path |
+| `sanitize.py` | Makes names safe on Windows and macOS |
+| `planner.py` | Works out where everything goes and spots conflicts |
+| `executor.py` | Copies or moves the files, logging every step |
+| `undo.py`, `runlog.py` | Read the logs to show history and undo runs |
+| `cli.py`, `display.py`, `export.py` | The commands, what they print, and the CSV export |
 
 ## Licence
 
