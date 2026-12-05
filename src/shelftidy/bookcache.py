@@ -9,8 +9,9 @@ is quick to scan too.
 
 It can't go stale: a book is worked out again if any of its files has been
 changed (editing tags changes a file's date), moved or renamed, if the folder
-being scanned is different, if --online/--offline is different, or once Shelftidy
-has been updated. Books not seen for 180 days are forgotten.
+being scanned is different, if the lookup is different (--mode, or a rebuilt local
+copy of Open Library), or once Shelftidy has been updated. Books not seen for
+180 days are forgotten.
 """
 
 import hashlib
@@ -44,9 +45,9 @@ class BookCache:
         except (OSError, ValueError):
             pass  # no file yet, or a damaged one: start afresh
 
-    def get(self, files: Iterable[Path], root: Path, online: bool) -> dict[str, Detail] | None:
+    def get(self, files: Iterable[Path], root: Path, lookup: str) -> dict[str, Detail] | None:
         """The details remembered for a book made of exactly these ``files``, if any."""
-        key = book_key(files, root, online)
+        key = book_key(files, root, lookup)
         entry = self._books.get(key) if key else None
         if not entry:
             return None
@@ -61,10 +62,10 @@ class BookCache:
         return details
 
     def put(
-        self, files: Iterable[Path], root: Path, online: bool, details: dict[str, Detail]
+        self, files: Iterable[Path], root: Path, lookup: str, details: dict[str, Detail]
     ) -> None:
         """Remember ``details`` for the book made of ``files`` (when scanning ``root``)."""
-        key = book_key(files, root, online)
+        key = book_key(files, root, lookup)
         if key:
             self._books[key] = {
                 "details": {name: [d.value, d.source] for name, d in details.items()},
@@ -91,12 +92,13 @@ class BookCache:
         return len(self._books)
 
 
-def book_key(files: Iterable[Path], root: Path, online: bool) -> str | None:
+def book_key(files: Iterable[Path], root: Path, lookup: str) -> str | None:
     """A fingerprint of a book's files as they are now (None if one can't be read).
 
     It covers each file's full path, size and date, plus the folder being scanned
-    (folder names above a book can give details), --online/--offline, and the
-    Shelftidy version (a new version may work books out differently).
+    (folder names above a book can give details), how books were looked up
+    (``lookup``: "online", "offline", or "dump" plus when the local copy was built),
+    and the Shelftidy version (a new version may work books out differently).
     """
     try:
         stamps = sorted(
@@ -108,7 +110,7 @@ def book_key(files: Iterable[Path], root: Path, online: bool) -> str | None:
         return None
     if not stamps:
         return None
-    data = json.dumps([__version__, online, _normal(root), stamps])
+    data = json.dumps([__version__, lookup, _normal(root), stamps])
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 

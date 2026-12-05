@@ -5,16 +5,20 @@ command here (scan, preview, organise, undo, ...), but the real work always live
 other modules, so this file stays thin.
 """
 
+import shutil
 import sys
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
 from rich.markup import escape
-from rich.progress import DownloadColumn, Progress
+from rich.progress import DownloadColumn, Progress, TransferSpeedColumn
 
 from shelftidy import __version__, scanner
+from shelftidy import dumps as ol_dumps
 from shelftidy.bookcache import BookCache
 from shelftidy.changelog import open_in_text_editor, write_change_log
 from shelftidy.display import (
@@ -31,8 +35,9 @@ from shelftidy.display import (
 )
 from shelftidy.executor import execute, same_drive
 from shelftidy.export import write_plan_csv
+from shelftidy.localdb import DB_NAME, LocalCopy
 from shelftidy.metadata import Book, add_online_details, describe_book, unify_series
-from shelftidy.openlibrary import Cache, OpenLibrary
+from shelftidy.openlibrary import Cache, Mode, OpenLibrary, Searcher
 from shelftidy.planner import BookPlan, Move, Plan, make_plan
 from shelftidy.presets import (
     DEFAULT_PRESET,
@@ -43,6 +48,7 @@ from shelftidy.presets import (
 )
 from shelftidy.runlog import RunInfo, list_runs
 from shelftidy.sanitize import comparison_key
+from shelftidy.settings import local_copy_folder, set_local_copy_folder
 from shelftidy.tags import read_album
 from shelftidy.template import TemplateError, parse, render
 from shelftidy.undo import UndoError, execute_undo, plan_undo
@@ -129,14 +135,22 @@ def _example_path(template: str, book: dict[str, str]) -> str:
     return "/".join(render(template, book))
 
 
-OnlineOption = Annotated[
-    bool,
+ModeOption = Annotated[
+    Mode | None,
     typer.Option(
-        "--online/--offline",
-        help="Look books up on Open Library (openlibrary.org) to fill in missing authors, "
-        "series and genres; only each book's title and author are sent. --offline keeps "
-        "everything on this computer.",
+        "--mode",
+        help="Where to look books up, to fill in missing authors, series and genres: "
+        "online (openlibrary.org; only each book's title and author are sent) [default], "
+        "offline (nothing leaves this computer; only what's in your files), or dump (your "
+        "local copy of Open Library, see `shelftidy dumps`).",
+        case_sensitive=False,
+        show_default=False,
     ),
+]
+# The options from before --mode existed, kept so old commands still work.
+OnlineFlag = Annotated[bool, typer.Option("--online", hidden=True, help="Same as --mode online.")]
+OfflineFlag = Annotated[
+    bool, typer.Option("--offline", hidden=True, help="Same as --mode offline.")
 ]
 
 
@@ -146,7 +160,9 @@ def scan(
         Path,
         typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
     ],
-    online: OnlineOption = True,
+    mode: ModeOption = None,
+    online: OnlineFlag = False,
+    offline: OfflineFlag = False,
 ) -> None:
     """Show which books Shelftidy finds and what it works out about each one.
 
@@ -154,7 +170,8 @@ def scan(
     """
     console = Console()
     root = _existing_folder(console, folder)
-    books, problems = _read_library(console, root, online)
+    lookup = _start_lookup(console, _choose_mode(console, mode, online, offline))
+    books, problems = _read_library(console, root, lookup)
     print_scan_report(console, root, books, problems)
 
 
@@ -185,7 +202,9 @@ def preview(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
-    online: OnlineOption = True,
+    mode: ModeOption = None,
+    online: OnlineFlag = False,
+    offline: OfflineFlag = False,
     csv: Annotated[
         Path | None,
         typer.Option(help="Also save the plan to this CSV file (it must not exist yet)."),
@@ -200,7 +219,8 @@ def preview(
     if csv is not None and csv.exists():
         console.print(f"[red]Won't overwrite an existing file:[/red] {escape(str(csv))}")
         raise typer.Exit(code=2)
-    root, plan, problems = _make_plan(console, source, destination, preset, template, online)
+    lookup = _start_lookup(console, _choose_mode(console, mode, online, offline))
+    root, plan, problems = _make_plan(console, source, destination, preset, template, lookup)
     print_plan(console, plan, root, problems)
 
     if csv is not None:
@@ -224,7 +244,9 @@ def organise(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
-    online: OnlineOption = True,
+    mode: ModeOption = None,
+    online: OnlineFlag = False,
+    offline: OfflineFlag = False,
     move: Annotated[
         bool,
         typer.Option(
@@ -241,7 +263,8 @@ def organise(
     """
     console = Console()
     verb = "Move" if move else "Copy"
-    root, plan, problems = _make_plan(console, source, destination, preset, template, online)
+    lookup = _start_lookup(console, _choose_mode(console, mode, online, offline))
+    root, plan, problems = _make_plan(console, source, destination, preset, template, lookup)
     print_plan(console, plan, root, problems)
 
     ready = plan.with_status("ready")
@@ -279,7 +302,7 @@ def organise(
         task = progress.add_task(f"{verb[:-1]}ing...", total=size)
         result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n), move=move)
     print_run_result(console, result, moved=move)
-    _remember_organised(result.books_done, plan.destination, online)
+    _remember_organised(result.books_done, plan.destination, lookup.label)
     _show_change_log(console, result.log_path, open_log)
     if result.errors:
         raise typer.Exit(code=1)
@@ -420,7 +443,7 @@ def _make_plan(
     destination: Path,
     preset: str | None,
     template: str | None,
-    online: bool = True,
+    lookup: "Lookup",
 ) -> tuple[Path, Plan, list[scanner.Problem]]:
     """Check the options, read the library and plan: shared by preview and organise."""
     layout = _choose_template(console, preset, template)
@@ -429,7 +452,7 @@ def _make_plan(
     if target.exists() and not target.is_dir():
         console.print(f"[red]Not a folder:[/red] {escape(str(target))}")
         raise typer.Exit(code=2)
-    books, problems = _read_library(console, root, online)
+    books, problems = _read_library(console, root, lookup)
     with console.status("Planning..."):
         plan = make_plan(books, layout, target)
     return root, plan, problems
@@ -471,44 +494,115 @@ def _existing_folder(console: Console, folder: Path) -> Path:
     return root
 
 
+@dataclass
+class Lookup:
+    """How this run looks books up (see _start_lookup)."""
+
+    mode: Mode
+    local_copy: LocalCopy | None = None
+
+    @property
+    def label(self) -> str:
+        """Which lookup gave a remembered book's details (see bookcache.book_key)."""
+        if self.local_copy is not None:
+            return f"dump {self.local_copy.built}"
+        return self.mode.value
+
+
+def _choose_mode(console: Console, mode: Mode | None, online: bool, offline: bool) -> Mode:
+    """--mode, or the old --online / --offline (online if none is given)."""
+    chosen = {m for m, given in ((Mode.ONLINE, online), (Mode.OFFLINE, offline)) if given}
+    if mode is not None:
+        chosen.add(mode)
+    if len(chosen) > 1:
+        console.print("[red]Choose one way to look books up:[/red] use just --mode.")
+        raise typer.Exit(code=2)
+    return chosen.pop() if chosen else Mode.ONLINE
+
+
+def _start_lookup(console: Console, mode: Mode) -> Lookup:
+    """Get ready to look books up; for dump mode, open the local copy (or stop)."""
+    if mode is not Mode.DUMP:
+        return Lookup(mode)
+    copy = LocalCopy.open(local_copy_folder())
+    if copy is None:
+        console.print(
+            "[red]There's no local copy of Open Library yet.[/red] Download it with "
+            "`shelftidy dumps download` (see `shelftidy dumps --help`), or use "
+            "--mode online or --mode offline.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+    if copy.damaged:
+        _say_local_copy_damaged(console, copy)
+    elif copy.is_old():
+        console.print(
+            f"[dim]Your local copy of Open Library is from {copy.dump_month}: "
+            "`shelftidy dumps update` gets the latest.[/dim]",
+            soft_wrap=True,
+        )
+    return Lookup(mode, copy)
+
+
+def _say_local_copy_damaged(console: Console, copy: LocalCopy) -> None:
+    console.print(
+        "[yellow]The local copy of Open Library can't be read[/yellow] "
+        f"({escape(str(copy.path))}), so books weren't looked up in it. Rebuild it with "
+        "`shelftidy dumps build`, or use --mode online or --mode offline.",
+        soft_wrap=True,
+    )
+
+
 def _read_library(
-    console: Console, root: Path, online: bool = True
+    console: Console, root: Path, lookup: Lookup | None = None
 ) -> tuple[list[Book], list[scanner.Problem]]:
     """Find the books in ``root`` and work out their details, with progress shown.
 
     Books seen before, unchanged, are remembered (see bookcache.py) instead of being
-    worked out again. With ``online``, the others are looked up on Open Library too
-    (see metadata.add_online_details).
+    worked out again. The others are looked up on Open Library or in its local copy,
+    depending on the mode (see metadata.add_online_details).
     """
+    lookup = lookup or Lookup(Mode.ONLINE)
     with console.status("Looking for audiobooks..."):
         result = scanner.scan(root, album_of=read_album)
     remembered = BookCache()
     books: list[Book] = []
     fresh: list[int] = []  # which books had to be worked out this time
-    library = None
+    searcher: Searcher | None = None
+    already_damaged = lookup.local_copy is not None and lookup.local_copy.damaged
     with Progress(transient=True, console=console) as progress:
         for found in progress.track(result.books, description="Reading tags..."):
-            details = remembered.get(found.files, root, online)
+            details = remembered.get(found.files, root, lookup.label)
             if details is None:
                 fresh.append(len(books))
                 books.append(describe_book(found, root))
             else:
                 books.append(Book(found, details))
-        if online and fresh:
-            cache = Cache()
-            library = OpenLibrary(cache)
-            task = progress.add_task("Looking books up on Open Library...", total=len(fresh))
+        if lookup.mode is not Mode.OFFLINE and fresh:
+            cache = None
+            if lookup.local_copy is not None:
+                searcher, source = lookup.local_copy, "Open Library (local copy)"
+                doing = "Looking books up in the local copy of Open Library..."
+            else:
+                cache = Cache()
+                searcher, source = OpenLibrary(cache), "Open Library"
+                doing = "Looking books up on Open Library..."
+            task = progress.add_task(doing, total=len(fresh))
             looked_up = add_online_details(
-                [books[i] for i in fresh], library.find_work, lambda: progress.advance(task)
+                [books[i] for i in fresh],
+                searcher.find_work,
+                lambda: progress.advance(task),
+                source=source,
             )
             for i, book in zip(fresh, looked_up, strict=True):
                 books[i] = book
             books = unify_series(books)
-            cache.save()
-    # Remember the new ones, unless Open Library couldn't be asked about them.
-    if not (library and library.unreachable):
+            if cache is not None:
+                cache.save()
+    # Remember the new ones, unless they couldn't be looked up.
+    if not (searcher and searcher.unreachable):
         for i in fresh:
-            remembered.put(books[i].found.files, root, online, books[i].details)
+            remembered.put(books[i].found.files, root, lookup.label, books[i].details)
     remembered.save()
 
     if len(fresh) < len(books):
@@ -517,26 +611,29 @@ def _read_library(
             f"[dim]{count(known, 'book')} remembered from before (unchanged), "
             "so not read again.[/dim]"
         )
-    if library and library.busy:
+    if isinstance(searcher, LocalCopy):
+        if searcher.damaged and not already_damaged:
+            _say_local_copy_damaged(console, searcher)
+    elif searcher and searcher.busy:
         console.print(
             "[yellow]Open Library is busy and asked Shelftidy to wait, so some books "
-            "weren't looked up.[/yellow] Try again later, or use --offline."
+            "weren't looked up.[/yellow] Try again later, or use --mode offline."
         )
-    elif library and library.unreachable:
+    elif searcher and searcher.unreachable:
         console.print(
             "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
-            "Check your internet connection, or use --offline."
+            "Check your internet connection, or use --mode offline."
         )
     return books, result.problems
 
 
-def _remember_organised(books_done: list[BookPlan], destination: Path, online: bool) -> None:
+def _remember_organised(books_done: list[BookPlan], destination: Path, lookup: str) -> None:
     """Remember each organised book in its new place, so the tidy library scans quickly."""
     remembered = BookCache()
     for book_plan in books_done:
         new_files = [_new_place(file, book_plan.moves) for file in book_plan.book.found.files]
         if all(new_files):
-            remembered.put(new_files, destination, online, book_plan.book.details)
+            remembered.put(new_files, destination, lookup, book_plan.book.details)
     remembered.save()
 
 
@@ -548,3 +645,503 @@ def _new_place(file: Path, moves: list[Move]) -> Path | None:
         if move.source in file.parents:
             return move.target / file.relative_to(move.source)
     return None
+
+
+# --- the local copy of Open Library (--mode dump) ---
+
+dumps_app = typer.Typer(
+    help=(
+        "Keep a local copy of Open Library on this computer, for --mode dump: "
+        "download it, build it, check it, update it or remove it."
+    ),
+    no_args_is_help=True,
+)
+app.add_typer(dumps_app, name="dumps")
+
+FolderOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--folder",
+        help="Where to keep the local copy and the downloads (remembered for next time). "
+        "Pick a drive with plenty of space. [default: the folder used last time]",
+        show_default=False,
+        file_okay=False,
+    ),
+]
+YesOption = Annotated[
+    bool, typer.Option("--yes", "-y", help="Don't ask before downloading or deleting.")
+]
+KeepDumpsOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--keep-dumps/--delete-dumps",
+        help="Keep the downloaded dumps after building, or delete them to free the space. "
+        "[default: ask]",
+        show_default=False,
+    ),
+]
+MinEditionsOption = Annotated[
+    int | None,
+    typer.Option(
+        "--min-editions",
+        min=0,
+        help="Keep works with at least this many editions. [default: 2]",
+        show_default=False,
+    ),
+]
+KeepEnglishOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--keep-english/--no-keep-english",
+        help="Also keep works with any English edition, however few editions. [default: keep]",
+        show_default=False,
+    ),
+]
+MemoryLimitOption = Annotated[
+    str | None,
+    typer.Option(
+        "--memory-limit",
+        help="Most memory building may use, e.g. 8GB. [default: about half this computer's]",
+        show_default=False,
+    ),
+]
+SampleOption = Annotated[
+    int | None,
+    typer.Option(
+        "--sample",
+        min=1,
+        hidden=True,
+        help="Use only the first N records of each dump (to try the whole thing quickly).",
+    ),
+]
+
+
+@dataclass
+class BuildOptions:
+    min_editions: int | None = None
+    keep_english: bool | None = None
+    memory_limit: str | None = None
+    sample: int | None = None
+
+    def filled_from(self, copy: LocalCopy | None) -> "BuildOptions":
+        """Options not given are taken from the existing copy, else the defaults.
+
+        A sample keeps every work in it: its first records of works and editions
+        rarely belong together, so "2 or more editions" would leave almost nothing.
+        """
+        info = copy.info if copy is not None and not copy.info.get("sample") else {}
+        min_editions = self.min_editions
+        if min_editions is None:
+            stored = info.get("min_editions", "")
+            if stored.isdigit():
+                min_editions = int(stored)
+            else:
+                min_editions = 0 if self.sample else 2
+        keep_english = self.keep_english
+        if keep_english is None:
+            keep_english = info.get("keep_english", "yes") != "no"
+        return BuildOptions(min_editions, keep_english, self.memory_limit, self.sample)
+
+
+@dumps_app.command("download")
+def dumps_download(
+    folder: FolderOption = None,
+    yes: YesOption = False,
+    keep_dumps: KeepDumpsOption = None,
+    min_editions: MinEditionsOption = None,
+    keep_english: KeepEnglishOption = None,
+    memory_limit: MemoryLimitOption = None,
+    sample: SampleOption = None,
+) -> None:
+    """Download Open Library's latest data dumps (about 18 GB) and build the local copy.
+
+    It says how much it will download and how much space it needs, and asks
+    first. If the download stops (Ctrl+C, or the connection drops), run the same
+    command again to continue where it stopped.
+    """
+    console = Console()
+    place = _local_copy_place(console, folder)
+    dumps = _latest_dumps(console)
+    options = BuildOptions(min_editions, keep_english, memory_limit, sample)
+    _download_and_build(console, place, dumps, options, yes, keep_dumps)
+
+
+@dumps_app.command("build")
+def dumps_build(
+    paths: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            help="Dump files, or folders with them in, named like "
+            "ol_dump_works_2026-11-30.txt.gz. [default: the local copy's folder]",
+            show_default=False,
+            exists=True,
+        ),
+    ] = None,
+    folder: FolderOption = None,
+    min_editions: MinEditionsOption = None,
+    keep_english: KeepEnglishOption = None,
+    memory_limit: MemoryLimitOption = None,
+    sample: SampleOption = None,
+) -> None:
+    """Build the local copy from dumps you already have (for example from a torrent).
+
+    It needs the works, editions and authors dumps of one month; the small
+    "other" dump adds series and genre names.
+    """
+    console = Console()
+    place = _local_copy_place(console, folder)
+    try:
+        files = ol_dumps.find_dumps(paths or [place])
+    except ol_dumps.DumpError as error:
+        console.print(f"[red]{escape(str(error))}[/red]")
+        raise typer.Exit(code=1) from None
+    options = BuildOptions(min_editions, keep_english, memory_limit, sample)
+    needed = sum(file.stat().st_size for file in files.values()) + ol_dumps.OUTPUT_ROOM
+    _check_space(console, place, needed if not sample else 0)
+    _build_local_copy(console, place, files, options)
+
+
+@dumps_app.command("status")
+def dumps_status() -> None:
+    """Show the local copy: where it is, how big, which month, and if a newer one is out."""
+    console = Console()
+    place = local_copy_folder()
+    console.print(f"Folder: {escape(str(place))}", highlight=False, soft_wrap=True)
+    copy = LocalCopy.open(place)
+    if copy is None:
+        console.print("There's no local copy yet. Make one with `shelftidy dumps download`.")
+    elif copy.damaged:
+        _say_local_copy_damaged(console, copy)
+    else:
+        rows = copy.info.get("rows", "")
+        console.print(
+            f"Local copy: {human_size(copy.path.stat().st_size)}, "
+            f"{f'{int(rows):,} works, ' if rows.isdigit() else ''}"
+            f"from the dumps of {copy.dump_month}, built {_local_time(copy.built)}",
+            highlight=False,
+        )
+        least = copy.info.get("min_editions", "?")
+        if least == "0":
+            kept = "every work"
+        else:
+            kept = f"works with {least}+ editions"
+            if copy.info.get("keep_english") != "no":
+                kept += ", or any English edition"
+        console.print(f"Kept: {kept}", highlight=False)
+        if copy.info.get("sample"):
+            console.print(
+                f"[yellow]This is a small sample[/yellow] (the first "
+                f"{int(copy.info['sample']):,} records of each dump), for trying things out.",
+                highlight=False,
+            )
+    leftovers = ol_dumps.dump_files_in(place)
+    if leftovers:
+        size = sum(file.stat().st_size for file in leftovers)
+        console.print(
+            f"Downloaded dumps: {count(len(leftovers), 'file')}, {human_size(size)} "
+            "(`shelftidy dumps remove` deletes everything)",
+            highlight=False,
+        )
+    try:
+        latest = ol_dumps.latest_dumps(kinds=["works"])[0].month
+    except ol_dumps.DumpError:
+        console.print("[dim]Couldn't check Open Library for newer dumps.[/dim]")
+        return
+    if copy is not None and not copy.damaged and copy.dump_month >= latest:
+        console.print(f"It's up to date: the latest dumps are from {latest}.")
+    elif copy is not None:
+        console.print(
+            f"Newer dumps are out ({latest}): `shelftidy dumps update` gets them.",
+            highlight=False,
+        )
+    else:
+        console.print(f"The latest dumps are from {latest}.", highlight=False)
+
+
+@dumps_app.command("update")
+def dumps_update(
+    yes: YesOption = False,
+    keep_dumps: KeepDumpsOption = None,
+    min_editions: MinEditionsOption = None,
+    keep_english: KeepEnglishOption = None,
+    memory_limit: MemoryLimitOption = None,
+) -> None:
+    """Download and build the newest dumps, if they're newer than the local copy.
+
+    Open Library publishes new dumps about once a month. The current copy keeps
+    working until the new one is complete. It keeps the same choice of works as
+    before, unless you give new options.
+    """
+    console = Console()
+    place = local_copy_folder()
+    copy = LocalCopy.open(place)
+    dumps = _latest_dumps(console)
+    month = dumps[0].month
+    if copy is not None and not copy.damaged and copy.dump_month >= month:
+        console.print(f"The local copy is up to date (dumps of {copy.dump_month}).")
+        return
+    if copy is None:
+        console.print("There's no local copy yet, so this downloads one.")
+    options = BuildOptions(min_editions, keep_english, memory_limit).filled_from(copy)
+    if copy is not None:
+        copy.close()
+    _download_and_build(console, place, dumps, options, yes, keep_dumps)
+
+
+@dumps_app.command("remove")
+def dumps_remove(yes: YesOption = False) -> None:
+    """Delete the local copy and any downloaded dumps, to free the space.
+
+    Only files Shelftidy made are deleted. --mode dump won't work until you
+    download it again.
+    """
+    console = Console()
+    place = local_copy_folder()
+    files = _local_copy_files(place)
+    if not files:
+        console.print(
+            f"There's nothing to remove in {escape(str(place))}.", highlight=False, soft_wrap=True
+        )
+        set_local_copy_folder(None)
+        return
+    size = sum(_size_of(file) for file in files)
+    console.print(f"In {escape(str(place))}:", highlight=False, soft_wrap=True)
+    for file in files:
+        console.print(f"  {escape(file.name)}  ({human_size(_size_of(file))})", highlight=False)
+    if not yes and not typer.confirm(
+        f"Delete {count(len(files), 'item')} ({human_size(size)})?", default=False
+    ):
+        console.print("Nothing was deleted.")
+        return
+    for file in files:
+        if file.is_dir():
+            shutil.rmtree(file, ignore_errors=True)
+        else:
+            file.unlink(missing_ok=True)
+    try:
+        place.rmdir()  # only if it's now empty
+    except OSError:
+        pass
+    set_local_copy_folder(None)
+    console.print(f"Deleted {human_size(size)}.")
+
+
+def _local_time(moment: str) -> str:
+    """ "2026-12-05T10:29:06+00:00" -> "2026-12-05 at 11:29" (in this computer's time)."""
+    try:
+        return datetime.fromisoformat(moment).astimezone().strftime("%Y-%m-%d at %H:%M")
+    except ValueError:
+        return moment
+
+
+def _local_copy_place(console: Console, folder: Path | None) -> Path:
+    """The folder for the local copy: --folder (and remember it), or the one remembered."""
+    if folder is None:
+        return local_copy_folder()
+    folder = folder.expanduser().absolute()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        console.print(f"[red]Can't use {escape(str(folder))}:[/red] {escape(str(error))}")
+        raise typer.Exit(code=1) from None
+    set_local_copy_folder(folder)
+    return folder
+
+
+def _local_copy_files(place: Path) -> list[Path]:
+    """What `dumps remove` deletes: only things Shelftidy makes in that folder."""
+    named = [
+        place / DB_NAME,
+        place / (DB_NAME + ol_dumps.BUILDING_SUFFIX),
+        place / ol_dumps.TEMP_FOLDER,
+    ]
+    return [path for path in named if path.exists()] + ol_dumps.dump_files_in(place)
+
+
+def _size_of(path: Path) -> int:
+    if path.is_dir():
+        return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    return path.stat().st_size
+
+
+def _latest_dumps(console: Console) -> list[ol_dumps.Dump]:
+    with console.status("Asking Open Library for its latest dumps..."):
+        try:
+            return ol_dumps.latest_dumps()
+        except ol_dumps.DumpError as error:
+            console.print(f"[red]{escape(str(error))}[/red]")
+            raise typer.Exit(code=1) from None
+
+
+def _download_and_build(
+    console: Console,
+    place: Path,
+    dumps: list[ol_dumps.Dump],
+    options: BuildOptions,
+    yes: bool,
+    keep_dumps: bool | None,
+) -> None:
+    """Warn, check the space, ask, download (resumably), build, then tidy up the dumps."""
+    if options.sample:
+        with console.status(f"Downloading the first {options.sample:,} records of each dump..."):
+            try:
+                paths = [ol_dumps.download_sample(d, place, options.sample) for d in dumps]
+            except OSError as error:
+                console.print(f"[red]The download failed:[/red] {escape(str(error))}")
+                raise typer.Exit(code=1) from None
+    else:
+        _warn_before_download(console, place, dumps)
+        if not yes and not typer.confirm("Download them and build the local copy?", default=False):
+            console.print("Nothing was downloaded.")
+            return
+        paths = [_download_one(console, place, dump) for dump in dumps]
+    files = ol_dumps.find_dumps(paths)
+    _build_local_copy(console, place, files, options.filled_from(None))
+    _tidy_dumps(console, paths, yes, keep_dumps)
+
+
+def _warn_before_download(console: Console, place: Path, dumps: list[ol_dumps.Dump]) -> None:
+    """Sizes, space and rough times, before anything is downloaded; stops if it won't fit."""
+    total = sum(dump.size for dump in dumps)
+    to_download, building = ol_dumps.space_needed(dumps, place)
+    console.print(f"Open Library's dumps of {dumps[0].month}:", highlight=False)
+    for dump in dumps:
+        about = "" if dump.size_known else "about "
+        console.print(f"  {dump.kind:<9} {about}{human_size(dump.size)}", highlight=False)
+    console.print(f"  {'total':<9} {human_size(total)}", highlight=False)
+    console.print(
+        f"Still to download: {human_size(to_download)} "
+        f"(about {_hours(to_download, 100)} at 100 Mbit/s, "
+        f"{_hours(to_download, 20)} at 20 Mbit/s).\n"
+        f"Space needed while building: up to {human_size(to_download + building)} in "
+        f"{escape(str(place))}.\n"
+        "Building takes roughly 30 minutes to 2 hours, depending on the computer. "
+        "Afterwards the dumps can be deleted, leaving the local copy (a few GB).",
+        highlight=False,
+        soft_wrap=True,
+    )
+    _check_space(console, place, to_download + building)
+
+
+def _hours(size: int, megabits: int) -> str:
+    minutes = round(size * 8 / (megabits * 1_000_000) / 60)
+    if minutes < 90:
+        return f"{max(minutes, 1)} minutes"
+    return f"{minutes / 60:.1f} hours"
+
+
+def _check_space(console: Console, place: Path, needed: int) -> None:
+    free = free_space(place)
+    if free is not None and free < needed:
+        console.print(
+            f"[red]Not enough space:[/red] this needs up to {human_size(needed)}, but only "
+            f"{human_size(free)} is free on that drive. Free some space, or choose another "
+            "drive with --folder (for example --folder D:\\OpenLibrary).",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+
+
+def _download_one(console: Console, place: Path, dump: ol_dumps.Dump) -> Path:
+    """Download one dump with a progress bar; on Ctrl+C or a dropped connection, say how
+    to continue."""
+    with Progress(
+        *Progress.get_default_columns(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        console=console,
+        transient=True,
+    ) as progress:
+        task = progress.add_task(f"Downloading {dump.kind}...", total=dump.size)
+        try:
+            path = ol_dumps.download(dump, place, on_bytes=lambda n: progress.advance(task, n))
+        except KeyboardInterrupt:
+            progress.stop()
+            console.print(
+                "Stopped. Run the same command again to continue the download where it stopped."
+            )
+            raise typer.Exit(code=130) from None
+        except (OSError, ol_dumps.DumpError) as error:
+            progress.stop()
+            console.print(
+                f"[red]The download of {dump.kind} stopped:[/red] {escape(str(error))}. "
+                "Run the same command again to continue where it stopped.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1) from None
+    console.print(f"Downloaded {dump.name} ({human_size(dump.size)})", highlight=False)
+    return path
+
+
+def _build_local_copy(
+    console: Console, place: Path, files: dict[str, Path], options: BuildOptions
+) -> None:
+    options = options.filled_from(None)
+    if "other" not in files:
+        console.print(
+            '[yellow]There\'s no "other" dump,[/yellow] so series and genre names from '
+            "Open Library won't be included."
+        )
+    with console.status("Building the local copy...") as status:
+
+        def on_rows(done: int, total: int) -> None:
+            status.update(f"Writing the local copy: {done:,} of {total:,} works...")
+
+        try:
+            result = ol_dumps.build(
+                files,
+                place,
+                min_editions=options.min_editions or 0,
+                keep_english=bool(options.keep_english),
+                memory_limit=options.memory_limit,
+                sample=options.sample,
+                on_stage=lambda text: status.update(text + "..."),
+                on_rows=on_rows,
+            )
+        except KeyboardInterrupt:
+            status.stop()
+            console.print("Stopped. The local copy wasn't changed.")
+            raise typer.Exit(code=130) from None
+        except Exception as error:  # DuckDB, SQLite or the disk: say so plainly
+            status.stop()
+            console.print(
+                f"[red]Building the local copy failed:[/red] {escape(str(error))}\n"
+                "The old local copy (if there was one) wasn't changed.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1) from None
+    console.print(
+        f"[green]Built the local copy:[/green] {result.rows:,} works, "
+        f"{human_size(result.size)}, from the dumps of {result.month}.\n"
+        f"It's in {escape(str(result.path))}. Use it with --mode dump.",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def _tidy_dumps(console: Console, paths: list[Path], yes: bool, keep: bool | None) -> None:
+    """Keep or delete the downloaded dumps (and older months' ones) after building."""
+    place = paths[0].parent
+    dumps = ol_dumps.dump_files_in(place)
+    if not dumps:
+        return
+    size = sum(file.stat().st_size for file in dumps)
+    if keep is None:
+        if yes:  # --yes never deletes anything it wasn't told to
+            keep = True
+        else:
+            keep = not typer.confirm(
+                f"Delete the downloaded dumps ({human_size(size)})? The local copy doesn't "
+                "need them.",
+                default=True,
+            )
+    if keep:
+        console.print(
+            f"Kept the dumps ({human_size(size)}). `shelftidy dumps remove` deletes everything.",
+            highlight=False,
+        )
+        return
+    for file in dumps:
+        file.unlink(missing_ok=True)
+    console.print(f"Deleted the dumps, freeing {human_size(size)}.")

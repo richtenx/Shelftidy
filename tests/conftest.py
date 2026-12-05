@@ -31,12 +31,13 @@ def make_library(tmp_path: Path):
 
 @pytest.fixture(autouse=True)
 def no_internet(tmp_path_factory, monkeypatch):
-    """Every test: never contact the real Open Library, never touch the real cache.
+    """Every test: never contact the real Open Library, never touch the real cache,
+    settings or local copy.
 
     Tests that need Open Library's answers use their own fake (see test_openlibrary.py).
     """
 
-    def refuse(url):
+    def refuse(url, *args, **kwargs):
         raise AssertionError(f"a test tried to use the internet: {url}")
 
     monkeypatch.setattr("shelftidy.openlibrary._fetch_json", refuse)
@@ -44,6 +45,12 @@ def no_internet(tmp_path_factory, monkeypatch):
     cache = tmp_path_factory.mktemp("cache")  # apart from tmp_path, which tests inspect
     monkeypatch.setattr("shelftidy.openlibrary.user_cache_dir", lambda *a, **k: str(cache))
     monkeypatch.setattr("shelftidy.bookcache.user_cache_dir", lambda *a, **k: str(cache))
+    monkeypatch.setattr("shelftidy.dumps.urlopen", refuse)
+
+    # The settings file and the local copy's default folder: never the real ones.
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setattr("shelftidy.settings.user_config_dir", lambda *a, **k: str(home / "config"))
+    monkeypatch.setattr("shelftidy.settings.user_data_dir", lambda *a, **k: str(home / "data"))
 
     # The commands look books up online by default: in tests they get an Open
     # Library that knows no books, so they behave as they would offline.
