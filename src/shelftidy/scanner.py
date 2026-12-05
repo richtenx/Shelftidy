@@ -14,9 +14,11 @@ How it decides what one book is:
 - "Loose" files are audio files sitting next to other book folders, directly in
   the folder you scanned, or in a generic folder like ``Downloads`` (see
   ``GENERIC_FOLDERS``), which is never treated as a book itself. Loose .m4b/.m4a
-  files are each their own book. Loose .mp3-style files are grouped by album tag;
-  any without one are reported as problems, because there's no telling which
-  book they belong to.
+  files are each their own book. Loose .mp3-style files are grouped by album tag
+  (ignoring "Part 1"-style differences). One without an album tag is a book of
+  its own if its name has no track number ("The Eleventh Metal.mp3"); numbered
+  ones ("Chapter 01.mp3") are reported as problems, because there's no telling
+  which book they belong to.
 - Hidden and system folders (``.shelftidy``, ``@eaDir``, ``$RECYCLE.BIN``...) and
   macOS ``._`` helper files are ignored.
 
@@ -31,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from shelftidy.names import AUDIO_EXTENSIONS
+from shelftidy.names import AUDIO_EXTENSIONS, remove_junk, remove_part_markers
 
 #: Formats that usually hold a whole book in one file.
 SINGLE_FILE_FORMATS = {".m4b", ".m4a"}
@@ -56,6 +58,9 @@ GENERIC_FOLDERS = {
     "completed",
     "torrents",
 }
+
+# A file name ending in a number, like "Chapter 01" or "Superior Saturday CD01 (01 of 18)"
+_NUMBERED = re.compile(r"\d+\)?\s*$")
 
 # "CD1", "Disc 2", "disk 003", "Dune - CD 1", "Dune_Disc1" (case ignored)
 _DISC_FOLDER = re.compile(r"(?i)(?:^|[\s_-])(?:cd|disc|disk)\s*\d+$")
@@ -197,12 +202,24 @@ def _add_loose_files(
     groups, no_album = _group_by_album(multi_file, album_of)
     for files in groups:  # .mp3 files: only together when they share an album
         result.books.append(FoundBook("files", folder, files))
-    if no_album:
-        count = f"{len(no_album)} loose audio file{'s' if len(no_album) != 1 else ''}"
+
+    # A lone file whose name has no track number ("The Eleventh Metal.mp3") is a
+    # whole book; numbered ones ("Chapter 01.mp3") are parts of something unknown.
+    unmatched = []
+    for f in no_album:
+        if _NUMBERED.search(f.stem):
+            unmatched.append(f)
+        else:
+            result.books.append(FoundBook("files", folder, (f,)))
+    if unmatched:
+        count = f"{len(unmatched)} loose audio file{'s' if len(unmatched) != 1 else ''}"
+        names = ", ".join(f.name for f in unmatched[:3])
+        if len(unmatched) > 3:
+            names += f" and {len(unmatched) - 3} more"
         result.problems.append(
             Problem(
                 folder,
-                f"{count} here can't be matched to a book (no album tag). "
+                f"{count} here can't be matched to a book (no album tag): {names}. "
                 "Put each book's files in a folder of its own.",
             )
         )
@@ -219,10 +236,19 @@ def _group_by_album(
     for f in files:
         album = (album_of(f) or "").strip()
         if album:
-            groups.setdefault(album.casefold(), []).append(f)
+            groups.setdefault(_album_key(album), []).append(f)
         else:
             no_album.append(f)
     return [tuple(g) for g in groups.values()], no_album
+
+
+def _album_key(album: str) -> str:
+    """What makes two album tags "the same book".
+
+    Parts of one book often have album tags that differ only by the part, like
+    "A Court of Mist and Fury: Part 1 (Unabridged)" and "...: Part 2".
+    """
+    return remove_part_markers(remove_junk(album)).casefold()
 
 
 def _is_scannable_folder(path: Path) -> bool:

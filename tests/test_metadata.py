@@ -255,3 +255,56 @@ def test_real_files_from_scan_to_folder_names(tmp_path):
         "Dune",
         "Vol 2 - 1969 - Dune Messiah {Scott Brick}",
     )
+
+
+# --- title tags that hold more than the title (seen in a real library) ---
+
+
+def test_series_and_parts_read_out_of_the_title_tag():
+    album = "A Court of Mist and Fury: Part 1 (A Court of Thorns and Roses #2) (Unabridged)"
+    tags = {"p1.m4b": {"album": album, "author": "Sarah J. Maas"}}
+    book = describe_book(file_book("p1.m4b"), ROOT, fake_tags(tags))
+    assert details(book) == {
+        "title": ("A Court of Mist and Fury", "tags"),
+        "author": ("Sarah J. Maas", "tags"),
+        "series": ("A Court of Thorns and Roses", "tags"),
+        "series_number": ("2", "tags"),
+    }
+
+
+def test_author_series_title_inside_the_album_tag():
+    album = "Brandon Sanderson - Mistborn 01 - The Final Empire"
+    tags = {"p1.m4b": {"album": album, "author": "Brandon Sanderson"}}
+    book = describe_book(file_book("p1.m4b"), ROOT, fake_tags(tags))
+    assert book.fields() == {
+        "title": "The Final Empire",
+        "author": "Brandon Sanderson",
+        "series": "Mistborn",
+        "series_number": "1",
+    }
+
+
+def test_series_tag_beats_series_in_the_title():
+    tags = {
+        "01.mp3": {"album": "Dune Messiah (Dune Saga #2)", "series": "Dune", "series_number": "2"}
+    }
+    book = describe_book(folder_book("x"), ROOT, fake_tags(tags))
+    assert book.get("series") == "Dune"
+
+
+def test_translators_are_not_authors():
+    tags = {
+        "k.m4b": {
+            "album": "The Metamorphosis",
+            "author": "Franz Kafka, Susan Bernofsky (translator)",
+        }
+    }
+    book = describe_book(file_book("k.m4b"), ROOT, fake_tags(tags))
+    assert book.get("author") == "Franz Kafka"
+
+
+def test_title_tag_without_letters_is_ignored():
+    # Real tag from a library: the title tag held only the track number.
+    tags = {"The Eleventh Metal.mp3": {"track_title": " - 06/16"}}
+    book = describe_book(file_book("The Eleventh Metal.mp3"), ROOT, fake_tags(tags))
+    assert details(book)["title"] == ("The Eleventh Metal", "file name")

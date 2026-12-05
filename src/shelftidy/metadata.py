@@ -22,7 +22,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from shelftidy.names import normalise_author, parse_file_name, parse_name, remove_junk
+from shelftidy.names import (
+    normalise_author,
+    parse_file_name,
+    parse_name,
+    parse_tag_title,
+    remove_contributors,
+    remove_junk,
+)
 from shelftidy.scanner import GENERIC_FOLDERS, FoundBook
 from shelftidy.tags import read_tags
 from shelftidy.template import FIELDS
@@ -69,14 +76,21 @@ def describe_book(found: FoundBook, root: Path, read: TagReader = read_tags) -> 
 
     # 1. Tags
     tags = read(found.files[0])
-    title = tags.get("album")
-    if not title and len(found.files) == 1:  # a single-file book's own title tag
-        title = tags.get("track_title")
-    offer("title", remove_junk(title or ""), "tags")
-    offer("author", normalise_author(tags.get("author", "")), "tags")
+    author = normalise_author(remove_contributors(tags.get("author", "")))
+    offer("author", author, "tags")
     offer("series", remove_junk(tags.get("series", "")), "tags")
     for name in ("narrator", "series_number", "genre", "year"):
         offer(name, tags.get(name), "tags")
+
+    title = tags.get("album")
+    if not title and len(found.files) == 1:  # a single-file book's own title tag
+        title = tags.get("track_title")
+    if title and any(ch.isalpha() for ch in title):  # " - 06/16" is a track number
+        # The title tag often holds more than the title: "Mistborn 01 - ...",
+        # "(A Court of Thorns and Roses #2)", "Part 1", "(Unabridged)"...
+        from_title = parse_tag_title(title, author or None)
+        for name in ("title", "series", "series_number", "year", "narrator"):
+            offer(name, getattr(from_title, name), "tags")
 
     # 2. The book's own folder or file name
     if found.kind == "folder":

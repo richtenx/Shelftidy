@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from mutagen.flac import FLAC
-from mutagen.id3 import ID3, MVIN, MVNM, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TPE2, TXXX
+from mutagen.id3 import COMM, ID3, MVIN, MVNM, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TPE2, TXXX
 from mutagen.mp4 import MP4, MP4FreeForm
 from mutagen.oggopus import OggOpus
 
@@ -125,8 +125,45 @@ def test_mp3_several_authors_joined_with_ampersand(tmp_path):
 
 
 def test_mp3_old_style_numeric_genre(tmp_path):
-    path = mp3_with(tmp_path, TCON(text=["(101)"]))  # genre number 101 means "Speech"
-    assert read_tags(path)["genre"] == "Speech"
+    path = mp3_with(tmp_path, TCON(text=["(17)"]))  # genre number 17 means "Rock"
+    assert read_tags(path)["genre"] == "Rock"
+
+
+@pytest.mark.parametrize("genre", ["Audiobook", "audiobooks", "Speech", "(101)", "Other"])
+def test_genres_that_say_nothing_are_dropped(tmp_path, genre):
+    # (101) is the old numeric code for "Speech"
+    path = mp3_with(tmp_path, TCON(text=[genre]), TALB(text=["Dune"]))
+    assert read_tags(path) == {"album": "Dune"}
+
+
+@pytest.mark.parametrize(
+    ("comment", "narrator"),
+    [
+        ("Read by Allan Corduner (u)", "Allan Corduner"),
+        ("Narrated by Michael Kramer. The number-one bestselling author...", "Michael Kramer"),
+        ("narrated by: Scott Brick", "Scott Brick"),
+    ],
+)
+def test_narrator_from_a_read_by_comment(tmp_path, comment, narrator):
+    path = mp3_with(tmp_path, COMM(lang="eng", desc="", text=[comment]))
+    assert read_tags(path) == {"narrator": narrator}
+
+
+def test_narrator_tag_beats_the_comment(tmp_path):
+    path = mp3_with(
+        tmp_path, TCOM(text=["Scott Brick"]), COMM(lang="eng", desc="", text=["Read by Someone"])
+    )
+    assert read_tags(path)["narrator"] == "Scott Brick"
+
+
+def test_comments_that_dont_name_a_narrator_are_ignored(tmp_path):
+    path = mp3_with(tmp_path, COMM(lang="eng", desc="", text=["Ripped by Dallis24, great book"]))
+    assert read_tags(path) == {}
+
+
+def test_m4b_narrator_from_comment(tmp_path):
+    path = m4b_with(tmp_path, **{"©cmt": ["Narrated by Jeff Hays."]})
+    assert read_tags(path) == {"narrator": "Jeff Hays"}
 
 
 # --- .m4b / .m4a (MP4 tags) ---

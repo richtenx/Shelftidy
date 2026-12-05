@@ -174,19 +174,22 @@ def test_loose_mp3s_without_tags_are_a_problem(make_library):
 
 
 def test_loose_mp3s_grouped_by_album(make_library):
-    root = make_library("dune-01.mp3", "dune-02.mp3", "weir-01.mp3", "mystery.mp3")
+    root = make_library("dune-01.mp3", "dune-02.mp3", "weir-01.mp3", "mystery 07.mp3")
     albums = {"dune-01.mp3": "Dune", "dune-02.mp3": "Dune", "weir-01.mp3": "Hail Mary"}
     result = scan(root, album_of=lambda f: albums.get(f.name))
     assert summary(result, root) == [
         ("files", ".", ["dune-01.mp3", "dune-02.mp3"]),
         ("files", ".", ["weir-01.mp3"]),
     ]
-    assert "1 loose audio file here" in result.problems[0].reason  # mystery.mp3
+    assert (
+        "1 loose audio file here can't be matched to a book (no album tag): mystery 07.mp3."
+        in result.problems[0].reason
+    )
 
 
 def test_loose_mp3s_next_to_book_folders_are_a_problem(make_library):
     # Audiobookshelf warns about this too: loose files beside books get mixed up.
-    root = make_library("Frank Herbert/stray.mp3", "Frank Herbert/Dune/01.mp3")
+    root = make_library("Frank Herbert/stray 01.mp3", "Frank Herbert/Dune/01.mp3")
     result = scan(root)
     assert summary(result, root) == [
         ("folder", "Frank Herbert/Dune", ["Frank Herbert/Dune/01.mp3"])
@@ -274,3 +277,50 @@ def test_disc_folders_in_a_generic_folder_are_problems(make_library):
     result = scan(root)
     assert result.books == []
     assert problems(result, root) == ["Downloads/CD1", "Downloads/CD2"]
+
+
+# --- lone untagged files and book parts ---
+
+
+def test_lone_file_without_a_track_number_is_a_book(make_library):
+    root = make_library("The Eleventh Metal.mp3", "Chapter 01.mp3", "Chapter 02.mp3")
+    result = scan(root)
+    assert summary(result, root) == [("files", ".", ["The Eleventh Metal.mp3"])]
+    assert "2 loose audio files" in result.problems[0].reason
+
+
+@pytest.mark.parametrize(
+    "name", ["01.mp3", "Chapter 1.mp3", "Superior Saturday CD01 (01 of 18).mp3", "Book - 001.mp3"]
+)
+def test_numbered_loose_files_are_problems(make_library, name):
+    result = scan(make_library(name))
+    assert result.books == []
+    assert len(result.problems) == 1
+
+
+def test_problem_names_the_files_it_cannot_place(make_library):
+    root = make_library("a 01.mp3", "b 02.mp3", "c 03.mp3", "d 04.mp3", "e 05.mp3")
+    reason = scan(root).problems[0].reason
+    assert "a 01.mp3, b 02.mp3, c 03.mp3 and 2 more." in reason
+
+
+def test_parts_with_slightly_different_albums_are_one_book(make_library):
+    # Real tags from a library: the album differs only by the part.
+    root = make_library("Mist 1.m4b", "Mist 2.m4b", "Wings 1.m4b", "Wings 2.m4b", "Wings 3.m4b")
+    mist, wings, series = "A Court of Mist and Fury", "A Court of Wings and Ruin", "A Court of"
+    albums = {
+        "Mist 1.m4b": f"{mist}: Part 1 ({series} Thorns and Roses #2) (Unabridged)",
+        "Mist 2.m4b": f"{mist}: Part 2 ({series} Thorns and Roses #2) (Unabridged)",
+        "Wings 1.m4b": f"{wings}: Part 1 ({series} Thorns and Roses #3) (Unabridged)",
+        "Wings 2.m4b": f"{wings}: Part 2 ({series} Thorns and Roses #3) (Unabridged)",
+        "Wings 3.m4b": f"{wings}: Part 3 ({series} Thorns and Roses #3)",  # no "(Unabridged)"
+    }
+    result = scan(root, album_of=lambda f: albums[f.name])
+    assert [len(book.files) for book in result.books] == [2, 3]
+
+
+def test_different_books_in_a_series_stay_separate(make_library):
+    root = make_library("one.m4b", "two.m4b")
+    albums = {"one.m4b": "Dune (Dune #1)", "two.m4b": "Dune Messiah (Dune #2)"}
+    result = scan(root, album_of=lambda f: albums[f.name])
+    assert len(result.books) == 2

@@ -60,6 +60,7 @@ _JUNK = re.compile(
       | mp3 | m4b | m4a | aac | flac | ogg | opus
       | \d{2,3}\s*k(bps)?                     # 64k, 128 kbps
       | (asin\s*)?B0[0-9A-Z]{8}               # Amazon/Audible ID like B00ABC1234
+      | .*audio                               # publisher: "Tantor Audio", "HarperAudio"
     )$"""
 )
 # "#2", "Book 2", "Bk. 2", "Vol 2", "Vol. 2", "Volume 2" (but not a bare "2")
@@ -67,24 +68,41 @@ _NUMBER = r"(?:\#\s*|(?:book|bk\.?|vol\.?|volume)\s*)(?P<number>\d+(?:\.\d+)?)"
 _NUMBER_ONLY = re.compile(rf"(?i)^{_NUMBER}$")  # "Vol 1"
 _BARE_NUMBER = re.compile(r"^(?P<number>\d{1,3}(?:\.\d+)?)$")  # "01" as in "01 - Dune"
 _SERIES_AND_NUMBER = re.compile(rf"(?i)^(?P<series>.+?),?\s+{_NUMBER}$")  # "Dune #2"
+# "Mistborn 01" in "Brandon Sanderson - Mistborn 01 - The Final Empire" (middle pieces only)
+_SERIES_BARE_NUMBER = re.compile(r"^(?P<series>.*\D)\s+(?P<number>\d{1,3}(?:\.\d+)?)$")
+# "The Dungeon Anarchist's Cookbook: Dungeon Crawler Carl, Book 3"
+_COLON_SERIES = re.compile(rf"(?i):\s*(?P<series>[^:]+?),?\s+{_NUMBER}\s*$")
+# "Part 1", ", Part 2", ": Pt.1", "Part 3 of 5": one part of a book split into files
+_PART = re.compile(r"(?i)[\s,:-]*\b(?:part|pt)\.?\s*\d+(?:\s*of\s*\d+)?\b")
+# People who aren't authors: "Susan Bernofsky (translator)"
+_ROLE = re.compile(
+    r"(?i)[(\[]\s*(?:translator|translated by|editor|edited by|foreword|introduction"
+    r"|afterword|contributor|illustrator|narrator|adapter|adaptation)\s*[)\]]"
+)
 # Little words allowed in lower case inside an author's name: "Ursula le Guin"
 _NAME_PARTICLES = {"de", "van", "von", "der", "den", "le", "la", "du", "da", "di", "del"}
 
 
-def parse_name(name: str) -> NameGuess:
-    """Guess book details from a folder name such as ``Author - Series #2 - Title``."""
+def parse_name(name: str, *, split: bool = True, title_by_author: bool = True) -> NameGuess:
+    """Guess book details from a folder name such as ``Author - Series #2 - Title``.
+
+    ``split=False`` reads the whole name as a title (with " - " kept), and
+    ``title_by_author=False`` stops "Title by Author" being split up.
+    """
     text = _tidy(name)
     found: dict[str, str] = {}
 
     text = _pull_out_curly_narrator(text, found)
     text = _pull_out_brackets(text, found)
 
-    pieces = [p.strip(" -") for p in text.split(" - ")]
+    pieces = [p.strip(" -") for p in text.split(" - ")] if split else [text]
     pieces = [p for p in pieces if p and not _JUNK.match(p)]  # "Dune - Unabridged"
     leftover = _classify_pieces(pieces, found)
 
     if len(leftover) == 1:
-        title, author = _split_title_by_author(leftover[0])
+        title, author = leftover[0], None
+        if title_by_author:
+            title, author = _split_title_by_author(title)
         found["title"] = title
         if author:
             found.setdefault("author", author)
@@ -92,6 +110,8 @@ def parse_name(name: str) -> NameGuess:
         found["author"] = leftover[0]
         found["title"] = " - ".join(leftover[1:])
 
+    if "title" in found:
+        found["title"] = _tidy_title(found["title"], found)
     if "author" in found:
         found["author"] = normalise_author(found["author"])
     return NameGuess(**found)
@@ -108,6 +128,51 @@ def parse_file_name(file_name: str | Path) -> NameGuess:
     if path.suffix.lower() in AUDIO_EXTENSIONS:
         name = path.stem
     return parse_name(name)
+
+
+def parse_tag_title(title: str, author: str | None = None) -> NameGuess:
+    """Read extra details out of a title (album) tag.
+
+    Tags are often filled in carelessly, for example
+    ``Brandon Sanderson - Mistborn 01 - The Final Empire`` or
+    ``A Court of Mist and Fury: Part 1 (A Court of Thorns and Roses #2)``.
+
+    The name is only split at " - " when its first piece is the book's known
+    ``author``; otherwise " - " is treated as part of the title, as in
+    "Wizards First Rule - A Really Good Subtitle".
+    """
+    guess = parse_name(title, title_by_author=False)
+    if guess.author is None:
+        return guess
+    if author and guess.author.casefold() == normalise_author(author).casefold():
+        return guess
+    return parse_name(title, split=False, title_by_author=False)
+
+
+def remove_contributors(people: str) -> str:
+    """Drop translators, editors and so on from an author list.
+
+    "Franz Kafka, Susan Bernofsky (translator)" becomes "Franz Kafka". Lists
+    without such notes are returned unchanged.
+    """
+    if not _ROLE.search(people):
+        return people
+    parts = [p.strip() for p in re.split(r"\s*(?:[,;&]|\band\b)\s*", people)]
+    kept = [p for p in parts if p and not _ROLE.search(p)]
+    if kept:
+        return " & ".join(kept)
+    # Everyone listed is a contributor: keep the names, just drop the notes.
+    return _SPACES.sub(" ", _ROLE.sub("", people)).strip()
+
+
+def remove_part_markers(text: str) -> str:
+    """Remove "Part 1", "Pt.2", "Part 3 of 5" from a title.
+
+    Used for books split into several files, so all the parts end up with the
+    same title. If nothing would be left, the text is returned unchanged.
+    """
+    cleaned = _SPACES.sub(" ", _PART.sub(" ", text)).strip(" ,:-")
+    return cleaned or text
 
 
 def normalise_author(author: str) -> str:
@@ -210,11 +275,30 @@ def _classify_pieces(pieces: list[str], found: dict[str, str]) -> list[str]:
         elif (series := _SERIES_AND_NUMBER.match(piece)) and "series" not in found:
             found["series"] = series.group("series").strip()
             found["series_number"] = format_number(series.group("number"))
+        elif (
+            i > 0  # a middle piece, between the author and the title
+            and (series := _SERIES_BARE_NUMBER.match(piece))
+            and "series" not in found
+        ):
+            found["series"] = series.group("series").strip()
+            found["series_number"] = format_number(series.group("number"))
         elif (narrator := _NARRATOR.match(piece)) and "narrator" not in found:
             found["narrator"] = narrator.group(1).strip()
         else:
             leftover.append(piece)
     return leftover
+
+
+def _tidy_title(title: str, found: dict[str, str]) -> str:
+    """Remove "Part 1" markers and pull out a ": Series, Book 3" ending."""
+    title = remove_part_markers(title)
+    if "series" not in found and (series := _COLON_SERIES.search(title)):
+        before = title[: series.start()].strip()
+        if before:
+            found["series"] = series.group("series").strip()
+            found["series_number"] = format_number(series.group("number"))
+            title = before
+    return title
 
 
 def _split_title_by_author(text: str) -> tuple[str, str | None]:

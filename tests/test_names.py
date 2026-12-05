@@ -8,7 +8,10 @@ from shelftidy.names import (
     normalise_author,
     parse_file_name,
     parse_name,
+    parse_tag_title,
+    remove_contributors,
     remove_junk,
+    remove_part_markers,
 )
 
 # Each pair is (folder name, what we expect to work out from it).
@@ -187,3 +190,110 @@ def test_format_number(raw, expected):
 )
 def test_remove_junk(raw, expected):
     assert remove_junk(raw) == expected
+
+
+# --- rules added after scanning a real messy library ---
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        (  # "Series NN" between author and title
+            "Brandon Sanderson - Mistborn 01 - The Final Empire, Part 1",
+            NameGuess(
+                author="Brandon Sanderson",
+                title="The Final Empire",
+                series="Mistborn",
+                series_number="1",
+            ),
+        ),
+        (
+            "Garth Nix - Old Kingdom 1 - Sabriel  Pt.1 Part 1 of 5",
+            NameGuess(author="Garth Nix", title="Sabriel", series="Old Kingdom", series_number="1"),
+        ),
+        (  # ": Series, Book N" at the end of a title
+            "The Dungeon Anarchist's Cookbook: Dungeon Crawler Carl, Book 3",
+            NameGuess(
+                title="The Dungeon Anarchist's Cookbook",
+                series="Dungeon Crawler Carl",
+                series_number="3",
+            ),
+        ),
+        ("The Trial [Tantor Audio] (Unabridged)", NameGuess(title="The Trial")),  # publisher
+        ("Frank Herbert - Catch 22", NameGuess(author="Frank Herbert", title="Catch 22")),
+    ],
+)
+def test_real_library_names(name, expected):
+    assert parse_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "author", "expected"),
+    [
+        (
+            "A Court of Mist and Fury: Part 1 (A Court of Thorns and Roses #2) (Unabridged)",
+            "Sarah J. Maas",
+            NameGuess(
+                title="A Court of Mist and Fury",
+                series="A Court of Thorns and Roses",
+                series_number="2",
+            ),
+        ),
+        (  # starts with the known author, so it's split up
+            "Brandon Sanderson - Mistborn 01 - The Final Empire",
+            "Brandon Sanderson",
+            NameGuess(
+                author="Brandon Sanderson",
+                title="The Final Empire",
+                series="Mistborn",
+                series_number="1",
+            ),
+        ),
+        (  # doesn't start with the author, so " - " is part of the title
+            "Wizards First Rule - A Really Good Subtitle",
+            "Terry Goodkind",
+            NameGuess(title="Wizards First Rule - A Really Good Subtitle"),
+        ),
+        (  # no author known: never split
+            "Dune - Part One Of The Saga",
+            None,
+            NameGuess(title="Dune - Part One Of The Saga"),
+        ),
+        (  # "by" in a title tag isn't treated as the author
+            "The Metamorphosis: A New Translation by Susan Bernofsky",
+            "Franz Kafka",
+            NameGuess(title="The Metamorphosis: A New Translation by Susan Bernofsky"),
+        ),
+    ],
+)
+def test_parse_tag_title(title, author, expected):
+    assert parse_tag_title(title, author) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Franz Kafka, Susan Bernofsky (translator)", "Franz Kafka"),
+        ("Homer; Emily Wilson [Translator]", "Homer"),
+        # everyone is a contributor: keep the names, just drop the notes
+        ("Jane Doe (editor) & John Roe (Foreword)", "Jane Doe & John Roe"),
+        ("Herbert, Frank", "Herbert, Frank"),  # no role notes: unchanged
+        ("Douglas Preston & Lincoln Child", "Douglas Preston & Lincoln Child"),
+    ],
+)
+def test_remove_contributors(raw, expected):
+    assert remove_contributors(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("The Final Empire, Part 1", "The Final Empire"),
+        ("A Court of Mist and Fury: Part 2", "A Court of Mist and Fury"),
+        ("Sabriel  Pt.1 Part 1 of 5", "Sabriel"),
+        ("Part 3", "Part 3"),  # nothing would be left, so unchanged
+        ("Partners in Crime", "Partners in Crime"),  # "Part" inside a word
+    ],
+)
+def test_remove_part_markers(raw, expected):
+    assert remove_part_markers(raw) == expected

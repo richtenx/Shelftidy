@@ -29,6 +29,10 @@ year           TDRC (or TYER)                   ©day                          D
 
 (.wma files are read too, using their WM/... equivalents.)
 
+Two clean-ups: when there's no narrator tag, a comment starting "Read by X" or
+"Narrated by X" supplies the narrator; and genres that say nothing useful, like
+"Audiobook" or "Speech", are dropped (see ``GENERIC_GENRES``).
+
 Reading never changes a file, and a file that can't be read gives an empty dictionary
 instead of an error.
 """
@@ -60,8 +64,27 @@ TAG_KEYS = (
 # understands and which can't be mistaken for "Surname, First name".
 _PEOPLE = {"author", "narrator"}
 
+#: Genres that say nothing useful, treated as "no genre".
+GENERIC_GENRES = {
+    "audiobook",
+    "audiobooks",
+    "audio book",
+    "audio books",
+    "audio",
+    "books",
+    "book",
+    "speech",
+    "spoken word",
+    "spoken & audio",
+    "books & spoken",
+    "other",
+    "unknown",
+}
+
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A comment that starts "Read by X" or "Narrated by X." (up to a full stop or bracket)
+_NARRATOR_IN_COMMENT = re.compile(r"(?i)^\s*(?:read|narrated)\s+by[:\s]+([^.(\[\n]+)")
 
 # Where to look for each value, per tag system (first match wins).
 _ID3_KEYS = {
@@ -73,6 +96,7 @@ _ID3_KEYS = {
     "series_number": ["TXXX:SERIES-PART", "MVIN"],
     "genre": ["TCON"],
     "year": ["TDRC", "TYER"],
+    "comment": ["COMM"],
 }
 _FREEFORM = "----:com.apple.iTunes:"  # how MP4 files store custom tags
 _MP4_KEYS = {
@@ -84,6 +108,7 @@ _MP4_KEYS = {
     "series_number": [_FREEFORM + "SERIES-PART", "©mvi"],
     "genre": ["©gen"],
     "year": ["©day"],
+    "comment": ["©cmt"],
 }
 _VORBIS_KEYS = {
     "album": ["ALBUM"],
@@ -94,6 +119,7 @@ _VORBIS_KEYS = {
     "series_number": ["SERIES-PART", "MOVEMENT"],
     "genre": ["GENRE"],
     "year": ["DATE", "YEAR"],
+    "comment": ["COMMENT", "DESCRIPTION"],
 }
 _ASF_KEYS = {
     "album": ["WM/AlbumTitle"],
@@ -102,6 +128,7 @@ _ASF_KEYS = {
     "narrator": ["WM/Composer"],
     "genre": ["WM/Genre"],
     "year": ["WM/Year"],
+    "comment": ["Description"],
 }
 
 
@@ -202,6 +229,14 @@ _CLEANERS: dict[str, Callable[[str], str | None]] = {
 
 
 def _tidy(found: dict[str, list[str]]) -> dict[str, str]:
+    # The comment isn't returned, but it may say who the narrator is.
+    comments = found.pop("comment", [])
+    if "narrator" not in found:
+        for comment in comments:
+            if match := _NARRATOR_IN_COMMENT.match(comment):
+                found["narrator"] = [match.group(1)]
+                break
+
     result = {}
     for name, texts in found.items():
         texts = [t.replace("\x00", "").strip() for t in texts]
@@ -211,6 +246,8 @@ def _tidy(found: dict[str, list[str]]) -> dict[str, str]:
         text = " & ".join(texts) if name in _PEOPLE else texts[0]
         if name in _CLEANERS:
             text = _CLEANERS[name](text)
+        if name == "genre" and text.casefold() in GENERIC_GENRES:
+            continue
         if text:
             result[name] = text
     return result
