@@ -46,17 +46,17 @@ def same_date(path, change):
 def test_remembers_a_book(files, tmp_path):
     cache = BookCache(tmp_path / "books.json")
     root = tmp_path / "library"
-    cache.put(files, root, True, DETAILS)
-    assert cache.get(files, root, True) == DETAILS
-    assert cache.get(list(reversed(files)), root, True) == DETAILS  # order doesn't matter
+    cache.put(files, root, "online", DETAILS)
+    assert cache.get(files, root, "online") == DETAILS
+    assert cache.get(list(reversed(files)), root, "online") == DETAILS  # order doesn't matter
 
 
 def test_remembered_between_runs(files, tmp_path):
     root = tmp_path / "library"
     first = BookCache(tmp_path / "books.json")
-    first.put(files, root, True, DETAILS)
+    first.put(files, root, "online", DETAILS)
     first.save()
-    assert BookCache(tmp_path / "books.json").get(files, root, True) == DETAILS
+    assert BookCache(tmp_path / "books.json").get(files, root, "online") == DETAILS
 
 
 @pytest.mark.parametrize(
@@ -72,41 +72,41 @@ def test_remembered_between_runs(files, tmp_path):
 def test_a_changed_file_means_reading_the_book_again(files, tmp_path, change):
     root = tmp_path / "library"
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, root, True, DETAILS)
+    cache.put(files, root, "online", DETAILS)
     change(files)
-    assert cache.get(files, root, True) is None
+    assert cache.get(files, root, "online") is None
 
 
 def test_more_or_fewer_files_is_a_different_book(files, tmp_path):
     root = tmp_path / "library"
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, root, True, DETAILS)
-    assert cache.get(files[:1], root, True) is None
+    cache.put(files, root, "online", DETAILS)
+    assert cache.get(files[:1], root, "online") is None
 
 
 def test_scanning_a_different_folder_reads_it_again(files, tmp_path):
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, tmp_path / "library", True, DETAILS)
-    assert cache.get(files, tmp_path / "library" / "Sabriel", True) is None
+    cache.put(files, tmp_path / "library", "online", DETAILS)
+    assert cache.get(files, tmp_path / "library" / "Sabriel", "online") is None
 
 
-def test_online_and_offline_are_remembered_separately(files, tmp_path):
+def test_each_way_of_looking_up_is_remembered_separately(files, tmp_path):
     root = tmp_path / "library"
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, root, True, DETAILS)
-    assert cache.get(files, root, False) is None
+    cache.put(files, root, "online", DETAILS)
+    assert cache.get(files, root, "offline") is None
 
 
 def test_a_new_version_of_shelftidy_reads_books_again(files, tmp_path, monkeypatch):
     root = tmp_path / "library"
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, root, True, DETAILS)
+    cache.put(files, root, "online", DETAILS)
     monkeypatch.setattr(bookcache, "__version__", "99.0.0")
-    assert cache.get(files, root, True) is None
+    assert cache.get(files, root, "online") is None
 
 
 def test_no_files_no_key(tmp_path):
-    assert book_key([], tmp_path, True) is None
+    assert book_key([], tmp_path, "online") is None
 
 
 def test_books_not_seen_for_a_long_time_are_forgotten(files, tmp_path):
@@ -114,15 +114,15 @@ def test_books_not_seen_for_a_long_time_are_forgotten(files, tmp_path):
     path = tmp_path / "books.json"
     root = tmp_path / "library"
     cache = BookCache(path, clock=lambda: now[0])
-    cache.put(files, root, True, DETAILS)
+    cache.put(files, root, "online", DETAILS)
     now[0] += (FORGET_AFTER_DAYS - 1) * 86400
     cache.save()
     assert len(BookCache(path)) == 1
     later = BookCache(path, clock=lambda: now[0] + 2 * 86400)
-    later.put(files[:1], root, True, DETAILS)  # something changed, so it's saved
+    later.put(files[:1], root, "online", DETAILS)  # something changed, so it's saved
     later.save()
     assert len(BookCache(path)) == 1  # the old one is gone, the new one kept
-    assert BookCache(path).get(files, root, True) is None
+    assert BookCache(path).get(files, root, "online") is None
 
 
 def test_using_a_book_keeps_it_remembered(files, tmp_path):
@@ -130,17 +130,17 @@ def test_using_a_book_keeps_it_remembered(files, tmp_path):
     path = tmp_path / "books.json"
     root = tmp_path / "library"
     cache = BookCache(path, clock=lambda: now[0])
-    cache.put(files, root, True, DETAILS)
+    cache.put(files, root, "online", DETAILS)
     cache.save()
     now[0] += (FORGET_AFTER_DAYS - 1) * 86400
     reopened = BookCache(path, clock=lambda: now[0])
-    assert reopened.get(files, root, True) == DETAILS  # used: remembered for longer
+    assert reopened.get(files, root, "online") == DETAILS  # used: remembered for longer
     reopened.save()
     now[0] += 2 * 86400  # long after it was first remembered, soon after it was used
     later = BookCache(path, clock=lambda: now[0])
-    later.put(files[:1], root, True, DETAILS)
+    later.put(files[:1], root, "online", DETAILS)
     later.save()
-    assert BookCache(path).get(files, root, True) == DETAILS
+    assert BookCache(path).get(files, root, "online") == DETAILS
 
 
 def test_nothing_new_means_nothing_written(tmp_path):
@@ -153,25 +153,25 @@ def test_a_damaged_file_is_ignored(files, tmp_path):
     path = tmp_path / "books.json"
     path.write_text("{not json", encoding="utf-8")
     cache = BookCache(path)
-    assert cache.get(files, tmp_path / "library", True) is None
-    cache.put(files, tmp_path / "library", True, DETAILS)
+    assert cache.get(files, tmp_path / "library", "online") is None
+    cache.put(files, tmp_path / "library", "online", DETAILS)
     cache.save()
-    assert BookCache(path).get(files, tmp_path / "library", True) == DETAILS
+    assert BookCache(path).get(files, tmp_path / "library", "online") == DETAILS
 
 
 def test_a_damaged_entry_is_ignored(files, tmp_path):
     root = tmp_path / "library"
     path = tmp_path / "books.json"
     cache = BookCache(path)
-    cache.put(files, root, True, DETAILS)
+    cache.put(files, root, "online", DETAILS)
     [key] = cache._books
     cache._books[key]["details"] = {"title": "not a pair"}
-    assert cache.get(files, root, True) is None
+    assert cache.get(files, root, "online") is None
 
 
 def test_saving_replaces_the_file_whole(files, tmp_path):
     cache = BookCache(tmp_path / "books.json")
-    cache.put(files, tmp_path / "library", True, DETAILS)
+    cache.put(files, tmp_path / "library", "online", DETAILS)
     cache.save()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["books.json", "library"]
 

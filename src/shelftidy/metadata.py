@@ -40,7 +40,14 @@ from shelftidy.scanner import GENERIC_FOLDERS, FoundBook
 from shelftidy.tags import read_tags
 from shelftidy.template import FIELDS
 
-Source = Literal["tags", "folder name", "file name", "parent folder", "Open Library"]
+Source = Literal[
+    "tags",
+    "folder name",
+    "file name",
+    "parent folder",
+    "Open Library",
+    "Open Library (local copy)",
+]
 
 #: A function that reads one file's tags into a dict (tags.read_tags, or a fake in tests).
 TagReader = Callable[[Path], dict[str, str]]
@@ -155,7 +162,10 @@ FindWork = Callable[[str, str | None], Work | None]
 
 
 def add_online_details(
-    books: list[Book], find: FindWork, on_book: Callable[[], None] | None = None
+    books: list[Book],
+    find: FindWork,
+    on_book: Callable[[], None] | None = None,
+    source: Source = "Open Library",
 ) -> list[Book]:
     """Improve each book with what Open Library knows about it.
 
@@ -173,7 +183,7 @@ def add_online_details(
     for book in books:
         title = book.get("title")
         work = find(title, book.get("author")) if title and _worth_looking_up(book) else None
-        improved.append(_with_work(book, work) if work else book)
+        improved.append(_with_work(book, work, source) if work else book)
         if on_book:
             on_book()
     return unify_series(improved)
@@ -189,12 +199,12 @@ def _worth_looking_up(book: Book) -> bool:
     return any(name not in book.details or book.details[name].source != "tags" for name in wanted)
 
 
-def _with_work(book: Book, work: Work) -> Book:
+def _with_work(book: Book, work: Work, source: Source = "Open Library") -> Book:
     details = dict(book.details)
 
     def use(name: str, value: str | None) -> None:
         if value:
-            details[name] = Detail(value, "Open Library")
+            details[name] = Detail(value, source)
 
     title = details["title"]
     ours, theirs = simplify(title.value), simplify(work.title)

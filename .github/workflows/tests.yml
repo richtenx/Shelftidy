@@ -40,3 +40,5 @@ jobs:
           uv run python scripts/make_demo_library.py
           uv run shelftidy scan sandbox/demo-library --offline
           uv run shelftidy preview sandbox/demo-library sandbox/organised --offline
+          uv run shelftidy dumps build tests/fixtures/dumps --folder sandbox/open-library
+          uv run shelftidy scan sandbox/demo-library --mode dump

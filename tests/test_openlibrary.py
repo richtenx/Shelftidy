@@ -563,7 +563,7 @@ def test_online_when_open_library_cant_be_reached(make_library, monkeypatch):
     result = runner.invoke(app, ["scan", str(root)], env={"COLUMNS": "200"})
     assert result.exit_code == 0
     assert "Couldn't reach Open Library" in result.output
-    assert "use --offline" in result.output
+    assert "use --mode offline" in result.output
     assert "Found 3 books" in result.output  # carried on without it
 
 

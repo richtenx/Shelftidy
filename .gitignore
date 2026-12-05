@@ -12,3 +12,12 @@ build/
 
 # Test libraries you make while trying the tool out
 sandbox/
+
+# A local copy of Open Library and its downloads, if you keep them in here
+*.sqlite
+*.sqlite.building
+*.txt.gz
+*.part
+.duckdb-tmp/
+# ...but the tiny made-up dumps the tests use are part of the project
+!tests/fixtures/**/*.txt.gz

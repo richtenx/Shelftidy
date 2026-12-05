@@ -9,7 +9,20 @@ from shelftidy.cli import app
 
 README = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
 SECTION = README.split("\n## Commands\n")[1].split("\n## ")[0]
-COMMANDS = typer.main.get_command(app).commands
+TOP = typer.main.get_command(app).commands
+# Every command, with a group's commands named like "dumps download".
+COMMANDS = {
+    **TOP,
+    **{
+        f"{name} {sub}": command
+        for name, group in TOP.items()
+        for sub, command in getattr(group, "commands", {}).items()
+    },
+}
+
+
+def test_groups_commands_are_included():
+    assert "dumps download" in COMMANDS
 
 
 @pytest.mark.parametrize("name", sorted(COMMANDS))
@@ -19,7 +32,8 @@ def test_every_command_is_listed(name):
 
 @pytest.mark.parametrize("name", sorted(n for n in COMMANDS if n != "organize"))
 def test_every_command_has_examples(name):
-    examples = SECTION.split(f"\n### {name}\n")[1].split("\n### ")[0]
+    heading = name.split()[0]  # a group's commands are under the group's heading
+    examples = SECTION.split(f"\n### {heading}\n")[1].split("\n### ")[0]
     assert f"\nshelftidy {name}" in examples
 
 

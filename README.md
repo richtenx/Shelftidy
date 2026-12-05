@@ -91,6 +91,7 @@ shelftidy undo "D:\Library" 20261205-060628        # or a particular one
 | [`shelftidy log`](#log) | Opens a run's change log in Notepad: what was copied or moved, and where | No |
 | [`shelftidy undo`](#undo) | Undoes a run; shows what it will do and asks first | Yes, after you type `y` |
 | [`shelftidy presets`](#presets) | Lists the folder layouts, or tries out your own | No |
+| [`shelftidy dumps`](#dumps) | Downloads, builds, updates or removes a local copy of Open Library, for `--mode dump` | Only its own files, after asking |
 | [`shelftidy --version`](#version-and-help) | Shows which version you have | No |
 | [`shelftidy --help`](#version-and-help) | Lists the commands, or explains one | No |
 
@@ -106,10 +107,15 @@ Open Library). It ends with any problems, such as files it couldn't group into a
 It only reads your files.
 
 ```
-shelftidy scan "D:\Audiobooks"              # look books up on Open Library too (the default)
-shelftidy scan "D:\Audiobooks" --offline    # use only what's in your files
-shelftidy scan "D:\Audiobooks" --online     # the same as the first example
+shelftidy scan "D:\Audiobooks"                  # look books up on Open Library too (the default)
+shelftidy scan "D:\Audiobooks" --mode offline   # use only what's in your files
+shelftidy scan "D:\Audiobooks" --mode dump      # look books up in your local copy of Open Library
+shelftidy scan "D:\Audiobooks" --mode online    # the same as the first example
 ```
+
+`--mode` chooses where books are looked up (see [the three modes](#looking-books-up-online)).
+The older `--offline` and `--online` still work, as short for `--mode offline` and
+`--mode online`.
 
 ### preview
 
@@ -124,7 +130,8 @@ shelftidy preview "D:\Audiobooks" "D:\Library" --preset author        # a built-
 shelftidy preview "D:\Audiobooks" "D:\Library" --template "{author}/{title}"   # your own layout
 shelftidy preview "D:\Audiobooks" "D:\Library" --csv plan.csv         # also save the plan as a spreadsheet
 shelftidy preview "D:\Audiobooks" "D:\Audiobooks"                     # tidy a folder where it is
-shelftidy preview "D:\Audiobooks" "D:\Library" --offline              # without Open Library
+shelftidy preview "D:\Audiobooks" "D:\Library" --mode offline         # without Open Library
+shelftidy preview "D:\Audiobooks" "D:\Library" --mode dump            # with your local copy of it
 ```
 
 The `--csv` file must not exist yet, so an old plan is never overwritten.
@@ -141,7 +148,7 @@ shelftidy organise "D:\Audiobooks" "D:\Library" --move                # move ins
 shelftidy organise "D:\Audiobooks" "D:\Library" --preset genre        # with a built-in layout
 shelftidy organise "D:\Audiobooks" "D:\Library" --template "{author}/[{series}/]{title}"
 shelftidy organise "D:\Audiobooks" "D:\Audiobooks" --move             # tidy a folder where it is
-shelftidy organise "D:\Audiobooks" "D:\Library" --offline             # without Open Library
+shelftidy organise "D:\Audiobooks" "D:\Library" --mode offline        # without Open Library
 ```
 
 Use the same `--preset` or `--template` you previewed with, so you get what you saw.
@@ -199,6 +206,58 @@ shelftidy presets --template "{genre}/{author}/{title}"
 shelftidy presets --template "{author}/[{series} {series_number} - ]{title}"
 ```
 
+### dumps
+
+`shelftidy dumps COMMAND` looks after a local copy of Open Library on your computer,
+which `--mode dump` looks books up in (see
+[Local copy of Open Library](#local-copy-of-open-library-dump-mode)). Its commands:
+
+- `shelftidy dumps download` says how much it will download (about 18 GB) and how much
+  space it needs, asks, downloads Open Library's latest dumps and builds the local copy.
+  If the download stops, run the same command again to continue where it stopped.
+  Afterwards it asks whether to delete the downloaded dumps, which the local copy
+  doesn't need.
+- `shelftidy dumps build [PATHS]` builds the local copy from dumps you already have,
+  such as ones from a torrent.
+- `shelftidy dumps status` shows where the local copy is, how big it is, which month
+  it's from, and whether newer dumps are out.
+- `shelftidy dumps update` downloads and builds the newest dumps, if they're newer than
+  your local copy. The old copy keeps working until the new one is ready.
+- `shelftidy dumps remove` deletes the local copy and any downloads, after showing
+  what it will delete and asking. Only files Shelftidy made are deleted.
+
+```
+shelftidy dumps download --folder "D:\OpenLibrary"   # download and build, on drive D:
+shelftidy dumps download                             # continue a download that stopped
+shelftidy dumps download --sample 20000 --yes        # try it all quickly with a tiny sample
+shelftidy dumps download --yes --delete-dumps        # don't ask; delete the dumps once built
+shelftidy dumps build "D:\Torrents\ol_dump_2026-11-30"   # build from dumps you already have
+shelftidy dumps build --min-editions 3 --no-keep-english   # rebuild, keeping fewer books
+shelftidy dumps status
+shelftidy dumps update                               # once a month or so
+shelftidy dumps remove                               # free the space
+```
+
+Options for `download`, `build` and `update`:
+
+- `--folder PATH` (`download` and `build`): where to keep the local copy and the
+  downloads. It's remembered, so you only give it once. Pick a drive with plenty of
+  space.
+- `--yes` (or `-y`): don't ask. With `--yes`, the downloaded dumps are kept unless you
+  also give `--delete-dumps`.
+- `--keep-dumps` / `--delete-dumps`: keep or delete the downloaded dumps after building,
+  without asking.
+- `--min-editions N`: keep books (works) with at least `N` editions (2 unless you say).
+- `--keep-english` / `--no-keep-english`: also keep works that have any English edition,
+  however few editions they have (on unless you say).
+- `--memory-limit 8GB`: the most memory building may use (about half your computer's
+  unless you say).
+- `--sample N` (`download` and `build`): use only the first `N` records of each dump. The
+  local copy is then tiny and finds few books, but you see the whole thing work in a
+  minute or two.
+
+`shelftidy dumps remove` takes `--yes` too.
+
 ### Version and help
 
 ```
@@ -212,14 +271,17 @@ shelftidy --install-completion # let the Tab key complete commands in your termi
 
 | Option | Works with | What it does |
 |---|---|---|
-| `--offline` | `scan`, `preview`, `organise` | Don't look books up on Open Library; nothing leaves your computer (see [Looking books up online](#looking-books-up-online)) |
-| `--online` | `scan`, `preview`, `organise` | Look books up on Open Library (this is the default) |
+| `--mode online` | `scan`, `preview`, `organise` | Look books up on Open Library's website (this is the default; see [Looking books up online](#looking-books-up-online)) |
+| `--mode offline` | `scan`, `preview`, `organise` | Don't look books up; nothing leaves your computer |
+| `--mode dump` | `scan`, `preview`, `organise` | Look books up in your local copy of Open Library (see [`dumps`](#dumps)) |
+| `--online`, `--offline` | `scan`, `preview`, `organise` | The older way of writing `--mode online` and `--mode offline` |
 | `--preset NAME` | `preview`, `organise` | Use a built-in folder layout (see [Folder layouts](#folder-layouts)) |
 | `--template "..."` | `preview`, `organise`, `presets` | Use your own folder layout; with `presets`, try one out |
 | `--csv FILE` | `preview` | Also save the plan as a spreadsheet (the file must not exist yet) |
 | `--move` | `organise` | Move the files instead of copying them (`undo` puts them back) |
 | `--open-log` | `organise`, `undo` | Open the change log in Notepad when done (this is the default) |
 | `--no-open-log` | `organise`, `undo` | Don't open the change log (it's still saved) |
+| `--folder`, `--yes`, `--keep-dumps`, `--delete-dumps`, `--min-editions`, `--keep-english`, `--no-keep-english`, `--memory-limit`, `--sample` | `dumps download`, `dumps build`, `dumps update`, `dumps remove` | See [`dumps`](#dumps) |
 | `--install-completion` | `shelftidy` itself | Let the Tab key complete commands in your terminal |
 | `--help` | everything | Explain a command and its options |
 
@@ -280,7 +342,8 @@ shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{tit
    picked apart into title, series and number.
 2. The book's folder or file name, such as `Frank Herbert - Dune 02 - Dune Messiah (1969)`.
 3. Its parent folders, such as `Frank Herbert/Dune/` for the author and series.
-4. [Open Library](https://openlibrary.org), unless you add `--offline` (see below).
+4. [Open Library](https://openlibrary.org), unless you use `--mode offline`; or your
+   local copy of it, with `--mode dump` (see below).
 
 **Extras travel with their book.** A cover, `.cue`, `.nfo` or `.pdf` next to a loose
 book goes with it when its name matches the book. A book folder moves with everything
@@ -303,11 +366,17 @@ are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves 
 ## Looking books up online
 
 `scan`, `preview` and `organise` also look each book up on
-[Open Library](https://openlibrary.org), a free, open catalogue of books. To keep
-everything on your computer, add `--offline`:
+[Open Library](https://openlibrary.org), a free, open catalogue of books. `--mode`
+chooses how:
+
+| Mode | Books are looked up in | Speed | Sends anything? |
+|---|---|---|---|
+| `--mode online` (the default) | Open Library's website | About 1 to 3 seconds a book (Open Library's limit) | Each book's title and author |
+| `--mode offline` | Nowhere: only what's in your files | Fastest | No |
+| `--mode dump` | Your [local copy of Open Library](#local-copy-of-open-library-dump-mode) | Fast: no waiting between books | No |
 
 ```
-shelftidy scan "D:\Audiobooks" --offline
+shelftidy scan "D:\Audiobooks" --mode offline
 ```
 
 Open Library can:
@@ -329,7 +398,8 @@ It's careful, because Open Library's data is patchy:
   Old Kingdom" for another book, both use your spelling.
 - **No years** come from Open Library: its dates are too often those of a later
   edition, and the year ends up in folder names.
-- Every detail it supplies is shown as `(from Open Library)` in `scan`.
+- Every detail it supplies is shown as `(from Open Library)` in `scan`, or
+  `(from Open Library (local copy))` with `--mode dump`.
 
 Only each book's title and author are sent, and only for books that need it: a book
 whose tags already give its author, series and number, and genre isn't looked up at
@@ -358,9 +428,73 @@ To set `SHELFTIDY_CONTACT`, in PowerShell on Windows (open a new terminal afterw
 
 On a Mac, add `export SHELFTIDY_CONTACT="you@example.com"` to `~/.zshrc`.
 
-With `--offline`, nothing is sent anywhere. If Open Library can't be reached (no
-internet, or the site is down), Shelftidy says so and carries on with what your
-files tell it.
+With `--mode offline` or `--mode dump`, nothing is sent anywhere. If Open Library
+can't be reached (no internet, or the site is down), Shelftidy says so and carries on
+with what your files tell it.
+
+## Local copy of Open Library (dump mode)
+
+Open Library publishes everything it knows once a month as
+[data dumps](https://openlibrary.org/developers/dumps), and asks programs that need a
+lot of it to use those instead of its website. Shelftidy can download them and build a
+local copy, and `--mode dump` then looks books up in that: no waiting between books,
+no internet needed, and nothing sent anywhere. It's worth it for a big library, or if
+you organise often.
+
+**It's big.** The download is about 18 GB (works 4.1 GB, editions 12.7 GB, authors
+0.8 GB and a small "other" file). Building needs up to about 45 GB free while it runs,
+and takes roughly 30 minutes to 2 hours. The finished local copy is a few GB, and
+the downloads can be deleted afterwards. `dumps download` shows the real numbers and
+asks before starting, and won't start if there isn't enough space.
+
+**What it keeps.** Open Library has tens of millions of works, most of them obscure.
+The local copy keeps works with at least 2 editions, or any English edition.
+`--min-editions` and `--no-keep-english` keep fewer (and make it smaller).
+
+**Step by step:**
+
+1. Try it with a tiny sample first. This downloads only the start of each dump (a few
+   MB) and builds a small local copy, so you can see it all work:
+
+   ```
+   shelftidy dumps download --folder "D:\OpenLibrary" --sample 20000 --yes
+   shelftidy dumps status
+   ```
+
+2. Download and build the real thing (the folder is remembered from step 1):
+
+   ```
+   shelftidy dumps download
+   ```
+
+   If it stops (you press Ctrl+C, the computer sleeps, the connection drops), run the
+   same command again and it continues where it stopped.
+
+3. Use it:
+
+   ```
+   shelftidy scan "D:\Audiobooks" --mode dump
+   ```
+
+4. Once a month or so, `shelftidy dumps update` gets the newest dumps. Scans in dump
+   mode mention it when your copy is more than three months old.
+
+**Already have the dumps** (for example from the torrents on the dumps page)? Keep
+their names (like `ol_dump_works_2026-11-30.txt.gz`) and run
+`shelftidy dumps build "D:\Torrents\ol_dump_2026-11-30"`. It needs the works,
+editions and authors dumps; the "other" dump adds series and genre names.
+
+**How it compares with online.** It's the same data, as of the dumps' month, and
+Shelftidy decides which result is your book in the same way. The search itself is
+Shelftidy's own, so now and then it may pick differently. Series that Open Library
+links to a work are used as they are; series written only in its editions are used
+only when at least two editions agree, and not when they're a publisher's series
+(like "Penguin classics").
+
+**Where it's kept.** In the folder you give with `--folder`, or else in
+`%LOCALAPPDATA%\shelftidy\open-library` on Windows
+(`~/Library/Application Support/shelftidy/open-library` on a Mac).
+`shelftidy dumps remove` deletes it.
 
 ## Safety
 
@@ -417,6 +551,9 @@ How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
 | `names.py` | Reads details from folder and file names |
 | `metadata.py` | Combines tags, names and parent folders (and Open Library's answers) |
 | `openlibrary.py` | Looks books up on Open Library |
+| `localdb.py` | Looks books up in the local copy of Open Library (`--mode dump`) |
+| `dumps.py` | Downloads Open Library's data dumps and builds the local copy from them |
+| `settings.py` | Remembers where the local copy is |
 | `bookcache.py` | Remembers books already worked out, so the next run is quicker |
 | `template.py`, `presets.py` | Turn a book's details into a folder path |
 | `sanitize.py` | Makes names safe on Windows and macOS |

@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +77,52 @@ class Work:
     genre: str | None
 
 
-class OpenLibrary:
+class Mode(StrEnum):
+    """Where Shelftidy looks books up (the --mode option)."""
+
+    ONLINE = "online"  # openlibrary.org
+    OFFLINE = "offline"  # nowhere: only what's in the files
+    DUMP = "dump"  # a local copy built from Open Library's data dumps (localdb.py)
+
+
+class Searcher:
+    """Anything that answers Open Library searches with search.json-style docs.
+
+    ``OpenLibrary`` asks openlibrary.org; ``localdb.LocalCopy`` asks a local copy.
+    Both decide which result is the book in the same way (``find_work``).
+    """
+
+    unreachable = False  # True once it has stopped answering (see the subclasses)
+    busy = False
+
+    def search(self, params: dict[str, str]) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def find_work(self, title: str, author: str | None) -> Work | None:
+        """The book Open Library has for ``title`` (and ``author``), if it's sure."""
+        title = _query_title(title)
+        if not title:
+            return None
+        if author:
+            first_author = re.split(r"\s*&\s*", author)[0]  # "A & B": search for A
+            searches = [
+                {"title": title, "author": first_author},
+                {"q": f"{title} {first_author}"},  # looser: finds slightly different spellings
+            ]
+        else:
+            searches = [{"title": title}, {"q": title}]
+        main_title = title.split(": ")[0].strip()
+        if main_title != title and len(main_title) >= 4:  # without a subtitle
+            searches.append({**searches[0], "title": main_title})
+        for params in searches:
+            docs = self.search(params)
+            work = _pick(docs, title, author, loose="q" in params)
+            if work:
+                return work
+        return None
+
+
+class OpenLibrary(Searcher):
     """Searches Open Library, remembering answers and pacing requests."""
 
     def __init__(
@@ -111,29 +157,6 @@ class OpenLibrary:
         if self._failures >= GIVE_UP_AFTER_FAILURES:
             self.unreachable = True
         return []
-
-    def find_work(self, title: str, author: str | None) -> Work | None:
-        """The book Open Library has for ``title`` (and ``author``), if it's sure."""
-        title = _query_title(title)
-        if not title:
-            return None
-        if author:
-            first_author = re.split(r"\s*&\s*", author)[0]  # "A & B": search for A
-            searches = [
-                {"title": title, "author": first_author},
-                {"q": f"{title} {first_author}"},  # looser: finds slightly different spellings
-            ]
-        else:
-            searches = [{"title": title}, {"q": title}]
-        main_title = title.split(": ")[0].strip()
-        if main_title != title and len(main_title) >= 4:  # without a subtitle
-            searches.append({**searches[0], "title": main_title})
-        for params in searches:
-            docs = self.search(params)
-            work = _pick(docs, title, author, loose="q" in params)
-            if work:
-                return work
-        return None
 
     def search(self, params: dict[str, str]) -> list[dict[str, Any]]:
         """Raw search results (docs) for ``params``; empty if anything goes wrong."""
@@ -376,6 +399,12 @@ def genre_of(doc: dict[str, Any]) -> str | None:
         if votes:
             return max(votes, key=lambda g: (votes[g], -first_seen[g]))
     return None
+
+
+def suggests_genre(text: str) -> bool:
+    """True if ``text`` (a subject) has a word ``genre_of`` looks for."""
+    folded = text.casefold()
+    return any(_genres_in(folded, genres) for genres in (_STORY_GENRES, _AUDIENCE_GENRES))
 
 
 def _texts(doc: dict[str, Any], field: str) -> list[str]:
