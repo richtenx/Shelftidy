@@ -1,0 +1,14 @@
+# Python's virtual environment (uv creates and manages this)
+.venv/
+
+# Files Python and the tools generate automatically
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Test libraries you make while trying the tool out
+sandbox/
