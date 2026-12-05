@@ -12,13 +12,22 @@ from typing import Annotated
 import typer
 from rich.console import Console
 from rich.markup import escape
-from rich.progress import Progress
+from rich.progress import DownloadColumn, Progress
 
 from shelftidy import __version__, scanner
-from shelftidy.display import print_plan, print_scan_report
+from shelftidy.display import (
+    count,
+    free_space,
+    human_size,
+    moved_files,
+    print_plan,
+    print_run_result,
+    print_scan_report,
+)
+from shelftidy.executor import execute
 from shelftidy.export import write_plan_csv
 from shelftidy.metadata import Book, describe_book
-from shelftidy.planner import make_plan
+from shelftidy.planner import Plan, make_plan
 from shelftidy.presets import (
     DEFAULT_PRESET,
     EXAMPLE_BOOKS,
@@ -26,6 +35,7 @@ from shelftidy.presets import (
     UnknownPresetError,
     get_preset,
 )
+from shelftidy.sanitize import comparison_key
 from shelftidy.tags import read_album
 from shelftidy.template import TemplateError, parse, render
 
@@ -128,29 +138,33 @@ def scan(
     print_scan_report(console, root, books, problems)
 
 
+SourceArg = Annotated[
+    Path,
+    typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
+]
+DestinationArg = Annotated[
+    Path,
+    typer.Argument(
+        help="Where the tidy library should be. Can be the same folder as SOURCE.",
+        show_default=False,
+    ),
+]
+PresetOption = Annotated[
+    str | None,
+    typer.Option(help=f"A built-in layout (see `shelftidy presets`). [default: {DEFAULT_PRESET}]"),
+]
+TemplateOption = Annotated[
+    str | None,
+    typer.Option(help='Your own layout instead, e.g. "{author}/{title}".'),
+]
+
+
 @app.command()
 def preview(
-    source: Annotated[
-        Path,
-        typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
-    ],
-    destination: Annotated[
-        Path,
-        typer.Argument(
-            help="Where the tidy library should be. Can be the same folder as SOURCE.",
-            show_default=False,
-        ),
-    ],
-    preset: Annotated[
-        str | None,
-        typer.Option(
-            help=f"A built-in layout (see `shelftidy presets`). [default: {DEFAULT_PRESET}]"
-        ),
-    ] = None,
-    template: Annotated[
-        str | None,
-        typer.Option(help='Your own layout instead, e.g. "{author}/{title}".'),
-    ] = None,
+    source: SourceArg,
+    destination: DestinationArg,
+    preset: PresetOption = None,
+    template: TemplateOption = None,
     csv: Annotated[
         Path | None,
         typer.Option(help="Also save the plan to this CSV file (it must not exist yet)."),
@@ -162,24 +176,94 @@ def preview(
     place...) are listed with the reason; those books would be skipped.
     """
     console = Console()
+    if csv is not None and csv.exists():
+        console.print(f"[red]Won't overwrite an existing file:[/red] {escape(str(csv))}")
+        raise typer.Exit(code=2)
+    root, plan, problems = _make_plan(console, source, destination, preset, template)
+    print_plan(console, plan, root, problems)
+
+    if csv is not None:
+        rows = write_plan_csv(plan, csv)
+        console.print(f"Saved the plan to {escape(str(csv))} ({rows} rows).", highlight=False)
+
+
+@app.command()
+def organise(
+    source: SourceArg,
+    destination: DestinationArg,
+    preset: PresetOption = None,
+    template: TemplateOption = None,
+) -> None:
+    """Copy your audiobooks into tidy folders.
+
+    Shows the preview first and only copies after you type "y". Your original
+    files are never changed, and every copy is logged so the run can be undone.
+    """
+    console = Console()
+    root, plan, problems = _make_plan(console, source, destination, preset, template)
+    print_plan(console, plan, root, problems)
+
+    ready = plan.with_status("ready")
+    if not ready:
+        console.print("Nothing to copy.")
+        return
+    files = [f for book_plan in ready for f in moved_files(book_plan)]
+    size = sum(f.stat().st_size for f in files)
+    free = free_space(plan.destination)
+    if free is not None and free < size:
+        console.print("[red]Not enough free space to copy. Nothing was changed.[/red]")
+        raise typer.Exit(code=1)
+    if _is_same_folder(root, plan.destination):
+        console.print(
+            "[yellow]Note:[/yellow] copying within the same folder keeps the originals "
+            "where they are too, so you'll have two of everything until you remove one."
+        )
+
+    console.print()
+    question = (
+        f"Copy {count(len(ready), 'book')} ({count(len(files), 'file')}, {human_size(size)}) "
+        f"to {plan.destination}?"
+    )
+    if not typer.confirm(question, default=False):
+        console.print("Nothing was changed.")
+        return
+
+    with Progress(
+        *Progress.get_default_columns(), DownloadColumn(), console=console, transient=True
+    ) as progress:
+        task = progress.add_task("Copying...", total=size)
+        result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n))
+    print_run_result(console, result)
+    if result.errors:
+        raise typer.Exit(code=1)
+
+
+# "organize" works too, for American spelling.
+app.command("organize", hidden=True)(organise)
+
+
+def _make_plan(
+    console: Console,
+    source: Path,
+    destination: Path,
+    preset: str | None,
+    template: str | None,
+) -> tuple[Path, Plan, list[scanner.Problem]]:
+    """Check the options, read the library and plan: shared by preview and organise."""
     layout = _choose_template(console, preset, template)
     root = _existing_folder(console, source)
     target = destination.expanduser().resolve()
     if target.exists() and not target.is_dir():
         console.print(f"[red]Not a folder:[/red] {escape(str(target))}")
         raise typer.Exit(code=2)
-    if csv is not None and csv.exists():
-        console.print(f"[red]Won't overwrite an existing file:[/red] {escape(str(csv))}")
-        raise typer.Exit(code=2)
-
     books, problems = _read_library(console, root)
     with console.status("Planning..."):
         plan = make_plan(books, layout, target)
-    print_plan(console, plan, root, problems)
+    return root, plan, problems
 
-    if csv is not None:
-        rows = write_plan_csv(plan, csv)
-        console.print(f"Saved the plan to {escape(str(csv))} ({rows} rows).", highlight=False)
+
+def _is_same_folder(a: Path, b: Path) -> bool:
+    return comparison_key(a) == comparison_key(b)
 
 
 def _choose_template(console: Console, preset: str | None, template: str | None) -> str:

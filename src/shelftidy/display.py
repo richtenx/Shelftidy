@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from shelftidy.executor import RunResult
 from shelftidy.metadata import Book
 from shelftidy.planner import BookPlan, Plan
 from shelftidy.scanner import Problem
@@ -179,17 +180,17 @@ def _print_plan_summary(console: Console, plan: Plan, problems: list[Problem]) -
     files = [f for book_plan in ready for f in moved_files(book_plan)]
     size = _total_size(files)
     console.print(
-        f"[green]{_count(len(ready), 'book')} ready[/green] "
-        f"({_count(len(files), 'file')}, {human_size(size)})"
+        f"[green]{count(len(ready), 'book')} ready[/green] "
+        f"({count(len(files), 'file')}, {human_size(size)})"
     )
     in_place = len(plan.with_status("in place"))
     if in_place:
-        console.print(f"{_count(in_place, 'book')} already in the right place")
+        console.print(f"{count(in_place, 'book')} already in the right place")
     conflicts = len(plan.with_status("conflict"))
     if conflicts:
-        console.print(f"[red]{_count(conflicts, 'book')} skipped because of a conflict[/red]")
+        console.print(f"[red]{count(conflicts, 'book')} skipped because of a conflict[/red]")
     if problems:
-        console.print(f"[red]{_count(len(problems), 'problem')} found while scanning[/red]")
+        console.print(f"[red]{count(len(problems), 'problem')} found while scanning[/red]")
 
     free = free_space(plan.destination)
     if ready and free is not None and free < size:
@@ -244,5 +245,31 @@ def _total_size(files: list[Path]) -> int:
     return total
 
 
-def _count(number: int, word: str) -> str:
+def count(number: int, word: str) -> str:
     return f"{number} {word}{'s' if number != 1 else ''}"
+
+
+# --- after organising ---
+
+
+def print_run_result(console: Console, result: RunResult) -> None:
+    """What was copied, what went wrong, and where the undo log is."""
+    console.rule("[bold]Done")
+    done = len(result.books_done)
+    console.print(
+        f"[green]Copied {count(done, 'book')}[/green] "
+        f"({count(result.files, 'file')}, {human_size(result.bytes)})."
+    )
+    if result.errors:
+        console.print(f"[red]{count(len(result.errors), 'book')} could not be copied:[/red]")
+        for error in result.errors:
+            title = error.book.book.get("title") or error.book.target.name
+            console.print(f"  [red]![/red] {escape(title)}: {escape(error.message)}")
+    if result.stopped_early:
+        console.print(f"[red]Stopped early:[/red] {escape(result.stopped_early)}")
+    console.print("Your original files were not changed.")
+    console.print(
+        f"Run [bold]{escape(result.run_id)}[/bold] was logged in {escape(str(result.log_path))}",
+        highlight=False,
+        soft_wrap=True,
+    )

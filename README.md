@@ -22,12 +22,25 @@ Books that would clash with something (a folder that already exists, two books
 aiming for the same place...) are listed as conflicts and will be skipped: Shelftidy
 never overwrites anything.
 
+When the preview looks right, copy the books into place:
+
+```
+uv run shelftidy organise "D:\Audiobooks" "D:\Library"
+```
+
+This shows the same preview, then asks `Copy 16 books (387 files, 8.2 GB) to D:\Library? [y/N]`.
+Nothing happens unless you type `y`; there is no option to skip the question. Your
+original files are never changed. Every file copied is recorded straight away in
+`D:\Library\.shelftidy\runs\<run id>.jsonl`, so a run can be undone later (even one
+that was interrupted).
+
 To try it on a safe, made-up library first:
 
 ```
 uv run python scripts/make_demo_library.py
 uv run shelftidy scan sandbox/demo-library
 uv run shelftidy preview sandbox/demo-library sandbox/organised
+uv run shelftidy organise sandbox/demo-library sandbox/organised
 ```
 
 ## Development
