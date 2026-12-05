@@ -2,7 +2,7 @@
 
 Shelftidy is an audiobook organiser to help users organise their audiobooks, podcasts and other audio media by author, series, genre and other categories.
 
-> **Status:** early development. The tool doesn't organise anything yet.
+> **Status:** early development. It can preview and copy books into tidy folders; undoing a run and moving (instead of copying) are still to come.
 
 ## Usage so far
 
