@@ -9,6 +9,10 @@ and the first one that has a value wins:
    ``Frank Herbert/Dune`` or ``Frank Herbert/Dune/2 - Dune Messiah``
 4. otherwise the detail is unknown, and the template shows e.g. "Unknown Author"
 
+Then **Open Library** is asked, unless ``--offline`` (see ``add_online_details``).
+It fills in details that are still missing, and tidies titles and authors that were
+only guessed from names, but it never overrules your tags.
+
 Each value remembers where it came from, so the preview can say "Frank Herbert
 (from parent folder)" and wrong guesses are easy to spot.
 
@@ -17,6 +21,7 @@ usually the book title, while the title tag is usually a chapter ("Chapter 01").
 So the album is used, and the title tag only for single-file books.
 """
 
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,11 +35,12 @@ from shelftidy.names import (
     remove_contributors,
     remove_junk,
 )
+from shelftidy.openlibrary import Work, name_key, simplify
 from shelftidy.scanner import GENERIC_FOLDERS, FoundBook
 from shelftidy.tags import read_tags
 from shelftidy.template import FIELDS
 
-Source = Literal["tags", "folder name", "file name", "parent folder"]
+Source = Literal["tags", "folder name", "file name", "parent folder", "Open Library"]
 
 #: A function that reads one file's tags into a dict (tags.read_tags, or a fake in tests).
 TagReader = Callable[[Path], dict[str, str]]
@@ -140,3 +146,102 @@ def _from_parent_folders(found: FoundBook, root: Path, known: dict[str, str]) ->
             result["author"] = normalise_author(above[-2])
         return result
     return {"author": normalise_author(above[-1])}
+
+
+# --- Open Library (skipped with --offline) ---
+
+#: Finds a book on Open Library from its title and author (OpenLibrary.find_work).
+FindWork = Callable[[str, str | None], Work | None]
+
+
+def add_online_details(
+    books: list[Book], find: FindWork, on_book: Callable[[], None] | None = None
+) -> list[Book]:
+    """Improve each book with what Open Library knows about it.
+
+    - Details that are still **missing** are filled in: author, series and number,
+      genre.
+    - A title or author that was only **guessed from a name** (not from tags) is
+      replaced by Open Library's spelling, e.g. "dune messiah" -> "Dune Messiah".
+    - **Tags are kept**, except that a tag title with extra bits around the real
+      title is trimmed: "F1- Assassin's Apprentice" -> "Assassin's Apprentice".
+    - Finally, series names are made consistent (see ``unify_series``).
+    """
+    improved = []
+    for book in books:
+        title = book.get("title")
+        work = find(title, book.get("author")) if title else None
+        improved.append(_with_work(book, work) if work else book)
+        if on_book:
+            on_book()
+    return unify_series(improved)
+
+
+def _with_work(book: Book, work: Work) -> Book:
+    details = dict(book.details)
+
+    def use(name: str, value: str | None) -> None:
+        if value:
+            details[name] = Detail(value, "Open Library")
+
+    title = details["title"]
+    ours, theirs = simplify(title.value), simplify(work.title)
+    if title.source != "tags":
+        # A guess from a name: use Open Library's spelling, unless ours only
+        # differs in punctuation and already has proper capitals.
+        if ours != theirs or title.value in (title.value.lower(), title.value.upper()):
+            use("title", work.title)
+    elif ours != theirs and f" {theirs} " in f" {ours} ":
+        use("title", work.title)  # a tag with extra bits around the real title
+
+    author = details.get("author")
+    if author is None:
+        use("author", work.author)
+    elif author.source != "tags" and work.author and author.value != work.author:
+        use("author", work.author)  # e.g. "frank herbert" -> "Frank Herbert"
+
+    series = details.get("series")
+    if work.series and series is None:
+        use("series", work.series)
+        if "series_number" not in details:
+            use("series_number", work.series_number)
+    elif work.series and series and simplify(series.value) == simplify(work.series):
+        if "series_number" not in details:
+            use("series_number", work.series_number)
+
+    if "genre" not in details:
+        use("genre", work.genre)
+    return Book(book.found, details)
+
+
+def unify_series(books: list[Book]) -> list[Book]:
+    """Spell each series the same way for all of an author's books.
+
+    If one book's tags say "Old Kingdom" and Open Library says "The Old Kingdom"
+    for another, they'd end up in two different folders. The spelling from tags
+    wins (then the most common one).
+    """
+    groups: dict[tuple[str, str], list[Detail]] = defaultdict(list)
+    for book in books:
+        series = book.details.get("series")
+        if series:
+            groups[_series_key(book, series)].append(series)
+
+    spelling = {}
+    for key, details in groups.items():
+        from_tags = [d.value for d in details if d.source == "tags"]
+        spelling[key] = Counter(from_tags or [d.value for d in details]).most_common(1)[0][0]
+
+    result = []
+    for book in books:
+        series = book.details.get("series")
+        if series:
+            best = spelling[_series_key(book, series)]
+            if best != series.value:
+                book = Book(book.found, {**book.details, "series": Detail(best, series.source)})
+        result.append(book)
+    return result
+
+
+def _series_key(book: Book, series: Detail) -> tuple[str, str]:
+    return name_key(book.get("author") or ""), simplify(series.value)

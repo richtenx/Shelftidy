@@ -35,6 +35,7 @@ _SOURCE_STYLE = {
     "folder name": "yellow",
     "file name": "yellow",
     "parent folder": "magenta",
+    "Open Library": "cyan",
 }
 
 

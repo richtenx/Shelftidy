@@ -29,7 +29,8 @@ from shelftidy.display import (
 )
 from shelftidy.executor import execute, same_drive
 from shelftidy.export import write_plan_csv
-from shelftidy.metadata import Book, describe_book
+from shelftidy.metadata import Book, add_online_details, describe_book
+from shelftidy.openlibrary import Cache, OpenLibrary
 from shelftidy.planner import Plan, make_plan
 from shelftidy.presets import (
     DEFAULT_PRESET,
@@ -126,12 +127,24 @@ def _example_path(template: str, book: dict[str, str]) -> str:
     return "/".join(render(template, book))
 
 
+OnlineOption = Annotated[
+    bool,
+    typer.Option(
+        "--online/--offline",
+        help="Look books up on Open Library (openlibrary.org) to fill in missing authors, "
+        "series and genres; only each book's title and author are sent. --offline keeps "
+        "everything on this computer.",
+    ),
+]
+
+
 @app.command()
 def scan(
     folder: Annotated[
         Path,
         typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
     ],
+    online: OnlineOption = True,
 ) -> None:
     """Show which books Shelftidy finds and what it works out about each one.
 
@@ -139,7 +152,7 @@ def scan(
     """
     console = Console()
     root = _existing_folder(console, folder)
-    books, problems = _read_library(console, root)
+    books, problems = _read_library(console, root, online)
     print_scan_report(console, root, books, problems)
 
 
@@ -170,6 +183,7 @@ def preview(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
+    online: OnlineOption = True,
     csv: Annotated[
         Path | None,
         typer.Option(help="Also save the plan to this CSV file (it must not exist yet)."),
@@ -184,7 +198,7 @@ def preview(
     if csv is not None and csv.exists():
         console.print(f"[red]Won't overwrite an existing file:[/red] {escape(str(csv))}")
         raise typer.Exit(code=2)
-    root, plan, problems = _make_plan(console, source, destination, preset, template)
+    root, plan, problems = _make_plan(console, source, destination, preset, template, online)
     print_plan(console, plan, root, problems)
 
     if csv is not None:
@@ -198,6 +212,7 @@ def organise(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
+    online: OnlineOption = True,
     move: Annotated[
         bool,
         typer.Option(
@@ -213,7 +228,7 @@ def organise(
     """
     console = Console()
     verb = "Move" if move else "Copy"
-    root, plan, problems = _make_plan(console, source, destination, preset, template)
+    root, plan, problems = _make_plan(console, source, destination, preset, template, online)
     print_plan(console, plan, root, problems)
 
     ready = plan.with_status("ready")
@@ -349,6 +364,7 @@ def _make_plan(
     destination: Path,
     preset: str | None,
     template: str | None,
+    online: bool = True,
 ) -> tuple[Path, Plan, list[scanner.Problem]]:
     """Check the options, read the library and plan: shared by preview and organise."""
     layout = _choose_template(console, preset, template)
@@ -357,7 +373,7 @@ def _make_plan(
     if target.exists() and not target.is_dir():
         console.print(f"[red]Not a folder:[/red] {escape(str(target))}")
         raise typer.Exit(code=2)
-    books, problems = _read_library(console, root)
+    books, problems = _read_library(console, root, online)
     with console.status("Planning..."):
         plan = make_plan(books, layout, target)
     return root, plan, problems
@@ -399,12 +415,28 @@ def _existing_folder(console: Console, folder: Path) -> Path:
     return root
 
 
-def _read_library(console: Console, root: Path) -> tuple[list[Book], list[scanner.Problem]]:
-    """Find the books in ``root`` and work out their details, with progress shown."""
+def _read_library(
+    console: Console, root: Path, online: bool = True
+) -> tuple[list[Book], list[scanner.Problem]]:
+    """Find the books in ``root`` and work out their details, with progress shown.
+
+    With ``online``, Open Library is asked too (see metadata.add_online_details).
+    """
     with console.status("Looking for audiobooks..."):
         result = scanner.scan(root, album_of=read_album)
     books = []
     with Progress(transient=True, console=console) as progress:
         for found in progress.track(result.books, description="Reading tags..."):
             books.append(describe_book(found, root))
+        if online and books:
+            cache = Cache()
+            library = OpenLibrary(cache)
+            task = progress.add_task("Looking books up on Open Library...", total=len(books))
+            books = add_online_details(books, library.find_work, lambda: progress.advance(task))
+            cache.save()
+    if online and books and library.unreachable:
+        console.print(
+            "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
+            "Check your internet connection, or use --offline."
+        )
     return books, result.problems
