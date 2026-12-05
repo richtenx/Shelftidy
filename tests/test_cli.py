@@ -26,3 +26,26 @@ def test_help_works():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     assert "Organise audiobook files" in result.output
+
+
+def test_presets_lists_every_preset_with_examples():
+    result = runner.invoke(app, ["presets"])
+    assert result.exit_code == 0
+    for name in ["audiobookshelf (default)", "author", "author-series", "genre", "narrator"]:
+        assert name in result.output
+    # the [ ] in templates must be shown, not swallowed as colour codes
+    assert "[{series}/]" in result.output
+    assert "Frank Herbert/Dune/Vol 2 - 1969 - Dune Messiah {Scott Brick}" in result.output
+
+
+def test_presets_tries_a_custom_template():
+    result = runner.invoke(app, ["presets", "--template", "{genre}/[{series}/]{title}"])
+    assert result.exit_code == 0
+    assert "Science Fiction/Dune/Dune Messiah" in result.output
+    assert "Science Fiction/Project Hail Mary" in result.output
+
+
+def test_presets_explains_template_mistakes():
+    result = runner.invoke(app, ["presets", "--template", "{autor}/{title}"])
+    assert result.exit_code == 1
+    assert "Did you mean {author}?" in result.output
