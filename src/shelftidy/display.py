@@ -15,7 +15,9 @@ from rich.table import Table
 from shelftidy.executor import RunResult
 from shelftidy.metadata import Book
 from shelftidy.planner import BookPlan, Plan
+from shelftidy.runlog import RunInfo
 from shelftidy.scanner import Problem
+from shelftidy.undo import UndoPlan, UndoResult
 
 # The details shown for each book, in order, with their labels.
 _LABELS = {
@@ -245,8 +247,9 @@ def _total_size(files: list[Path]) -> int:
     return total
 
 
-def count(number: int, word: str) -> str:
-    return f"{number} {word}{'s' if number != 1 else ''}"
+def count(number: int, word: str, plural: str | None = None) -> str:
+    """count(1, "book") -> "1 book", count(2, "copy", "copies") -> "2 copies"."""
+    return f"{number} {word if number == 1 else (plural or word + 's')}"
 
 
 # --- after organising ---
@@ -273,3 +276,81 @@ def print_run_result(console: Console, result: RunResult) -> None:
         highlight=False,
         soft_wrap=True,
     )
+
+
+# --- history and undo ---
+
+
+def print_history(console: Console, runs: list[RunInfo]) -> None:
+    table = Table(title="Runs in this library", title_justify="left", title_style="bold")
+    table.add_column("Run")
+    table.add_column("When")
+    table.add_column("What")
+    table.add_column("Files", justify="right")
+    table.add_column("Status")
+    table.add_column("From", overflow="fold")
+    for run in runs:
+        style = {"finished": "green", "undone": "dim"}.get(run.status, "yellow")
+        table.add_row(
+            escape(run.run_id),
+            escape(run.started.replace("T", " ")[:16]),
+            escape(run.mode),
+            str(run.files),
+            f"[{style}]{escape(run.status)}[/{style}]",
+            escape(run.source),
+        )
+    console.print(table)
+    console.print("[dim]Undo one with: shelftidy undo LIBRARY RUN[/dim]")
+
+
+def print_undo_plan(console: Console, plan: UndoPlan) -> None:
+    run = plan.run
+    console.print(
+        f"[bold]Run {escape(run.run_id)}[/bold] ({escape(run.started.replace('T', ' ')[:16])}): "
+        f"{count(run.files, 'file')} copied from {escape(run.source)}",
+        highlight=False,
+        soft_wrap=True,
+    )
+    if run.undo == "interrupted":
+        console.print("[yellow]An earlier undo of this run was interrupted; carrying on.[/yellow]")
+    size = sum(item.size for item in plan.to_trash)
+    console.print(
+        f"{count(len(plan.to_trash), 'copy', 'copies')} ({human_size(size)}) would be moved to "
+        f"{escape(str(plan.trash_folder))}",
+        highlight=False,
+        soft_wrap=True,
+    )
+    if plan.already_done:
+        console.print(f"{count(plan.already_done, 'copy', 'copies')} already in the trash")
+    if plan.skipped:
+        console.print(f"[yellow]{count(len(plan.skipped), 'file')} will be left alone:[/yellow]")
+        _print_skipped(console, plan.skipped, plan.destination)
+    console.print("[dim]Your original files are not touched. Nothing has changed yet.[/dim]")
+
+
+def print_undo_result(console: Console, plan: UndoPlan, result: UndoResult) -> None:
+    console.rule("[bold]Undone")
+    console.print(
+        f"[green]Moved {count(result.trashed, 'copy', 'copies')} to the trash folder[/green] "
+        f"and removed {count(result.folders_removed, 'empty folder')}."
+    )
+    if len(result.skipped) > len(plan.skipped):  # some failed while undoing
+        console.print("[yellow]Some files could not be moved:[/yellow]")
+        _print_skipped(console, result.skipped[len(plan.skipped) :], plan.destination)
+    console.print(
+        f"When you're sure, you can empty {escape(str(plan.trash_folder))} yourself.",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def _print_skipped(console: Console, skipped, destination: Path) -> None:
+    for skip in skipped[:20]:
+        console.print(
+            f"  [yellow]![/yellow] {escape(_relative(skip.path, destination))}: "
+            f"{escape(skip.reason)}",
+            highlight=False,
+            soft_wrap=True,
+        )
+    if len(skipped) > 20:
+        console.print(f"  ...and {len(skipped) - 20} more")

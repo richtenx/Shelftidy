@@ -24,19 +24,17 @@ been changed since.
 """
 
 import errno
-import json
 import os
 import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any
 
 from shelftidy import __version__
 from shelftidy.planner import BookPlan, Plan
+from shelftidy.runlog import RUNS_FOLDER, JsonLog
 
-LOG_FOLDER = Path(".shelftidy") / "runs"
 PARTIAL_SUFFIX = ".shelftidy-partial"
 
 #: Called after each file is copied, with the file and its size.
@@ -71,7 +69,7 @@ def execute(plan: Plan, source: Path, on_file: FileDone | None = None) -> RunRes
     log_path, run_id = _new_log_path(destination)
     result = RunResult(run_id, log_path)
 
-    with _Log(log_path) as log:
+    with JsonLog(log_path) as log:
         log.write(
             type="run",
             run_id=run_id,
@@ -102,7 +100,7 @@ def execute(plan: Plan, source: Path, on_file: FileDone | None = None) -> RunRes
     return result
 
 
-def _copy_book(book_plan: BookPlan, log: "_Log", result: RunResult, on_file) -> None:
+def _copy_book(book_plan: BookPlan, log: JsonLog, result: RunResult, on_file) -> None:
     title = book_plan.book.get("title") or ""
     if book_plan.target.exists():
         _fail(book_plan, f"'{book_plan.target.name}' appeared since the preview.", log, result)
@@ -132,7 +130,7 @@ def _copy_book(book_plan: BookPlan, log: "_Log", result: RunResult, on_file) -> 
     result.books_done.append(book_plan)
 
 
-def _fail(book_plan: BookPlan, message: str, log: "_Log", result: RunResult) -> None:
+def _fail(book_plan: BookPlan, message: str, log: JsonLog, result: RunResult) -> None:
     log.write(
         type="error",
         book=book_plan.book.get("title") or "",
@@ -171,7 +169,7 @@ def _copy_file(source: Path, target: Path) -> int:
     return source.stat().st_size
 
 
-def _make_folders(folder: Path, logged: "_Log | None") -> list[Path]:
+def _make_folders(folder: Path, logged: JsonLog | None) -> list[Path]:
     """Create ``folder`` and any missing parents; log and return the ones created."""
     missing = [p for p in [folder, *folder.parents] if not p.exists()]
     created = []
@@ -184,7 +182,7 @@ def _make_folders(folder: Path, logged: "_Log | None") -> list[Path]:
 
 
 def _new_log_path(destination: Path) -> tuple[Path, str]:
-    folder = destination / LOG_FOLDER
+    folder = destination / RUNS_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_id, number = stamp, 1
@@ -192,28 +190,6 @@ def _new_log_path(destination: Path) -> tuple[Path, str]:
         number += 1
         run_id = f"{stamp}-{number}"
     return folder / f"{run_id}.jsonl", run_id
-
-
-class _Log:
-    """A JSON-lines file where each line is saved to disk as soon as it's written."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._file: IO[str] | None = None
-
-    def __enter__(self) -> "_Log":
-        self._file = open(self.path, "x", encoding="utf-8")  # a new file, never overwritten
-        return self
-
-    def write(self, **entry: Any) -> None:
-        assert self._file is not None
-        self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        self._file.flush()
-        os.fsync(self._file.fileno())
-
-    def __exit__(self, *exc_info) -> None:
-        assert self._file is not None
-        self._file.close()
 
 
 def _describe(error: OSError) -> str:

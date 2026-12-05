@@ -2,7 +2,7 @@
 
 Shelftidy is an audiobook organiser to help users organise their audiobooks, podcasts and other audio media by author, series, genre and other categories.
 
-> **Status:** early development. It can preview and copy books into tidy folders; undoing a run and moving (instead of copying) are still to come.
+> **Status:** early development. It can preview and copy books into tidy folders, and undo a run; moving (instead of copying) is still to come.
 
 ## Usage so far
 
@@ -34,6 +34,19 @@ original files are never changed. Every file copied is recorded straight away in
 `D:\Library\.shelftidy\runs\<run id>.jsonl`, so a run can be undone later (even one
 that was interrupted).
 
+To see past runs, or undo one:
+
+```
+uv run shelftidy history "D:\Library"
+uv run shelftidy undo "D:\Library"                    # the latest run
+uv run shelftidy undo "D:\Library" 20261205-060628    # a particular run
+```
+
+Undo also shows what it will do and asks first. It never deletes anything: the copies
+are moved into `D:\Library\.shelftidy\trash\<run id>\`, which you can empty yourself
+once you're sure. A copy you've changed since is left where it is, and only empty
+folders that Shelftidy created are removed.
+
 To try it on a safe, made-up library first:
 
 ```
@@ -41,6 +54,7 @@ uv run python scripts/make_demo_library.py
 uv run shelftidy scan sandbox/demo-library
 uv run shelftidy preview sandbox/demo-library sandbox/organised
 uv run shelftidy organise sandbox/demo-library sandbox/organised
+uv run shelftidy undo sandbox/organised
 ```
 
 ## Development

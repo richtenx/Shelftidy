@@ -20,9 +20,12 @@ from shelftidy.display import (
     free_space,
     human_size,
     moved_files,
+    print_history,
     print_plan,
     print_run_result,
     print_scan_report,
+    print_undo_plan,
+    print_undo_result,
 )
 from shelftidy.executor import execute
 from shelftidy.export import write_plan_csv
@@ -35,9 +38,11 @@ from shelftidy.presets import (
     UnknownPresetError,
     get_preset,
 )
+from shelftidy.runlog import RunInfo, list_runs
 from shelftidy.sanitize import comparison_key
 from shelftidy.tags import read_album
 from shelftidy.template import TemplateError, parse, render
+from shelftidy.undo import UndoError, execute_undo, plan_undo
 
 app = typer.Typer(
     help="Organise audiobook files into tidy folders. Always previews before changing anything.",
@@ -240,6 +245,88 @@ def organise(
 
 # "organize" works too, for American spelling.
 app.command("organize", hidden=True)(organise)
+
+
+LibraryArg = Annotated[
+    Path,
+    typer.Argument(
+        help="The organised library (the DESTINATION you organised into).", show_default=False
+    ),
+]
+
+
+@app.command()
+def history(library: LibraryArg) -> None:
+    """List the organise runs logged in a library, newest last."""
+    console = Console()
+    root = _existing_folder(console, library)
+    runs = list_runs(root)
+    if not runs:
+        console.print(f"No runs have been logged in {escape(str(root))}.", highlight=False)
+        return
+    print_history(console, runs)
+
+
+@app.command()
+def undo(
+    library: LibraryArg,
+    run_id: Annotated[
+        str | None,
+        typer.Argument(
+            help="Which run to undo (see `shelftidy history`). [default: the latest]",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Undo an organise run: shows what would happen, then asks first.
+
+    Copies are moved into LIBRARY/.shelftidy/trash/RUN_ID instead of being
+    deleted, and any copy that has changed since is kept where it is.
+    """
+    console = Console()
+    root = _existing_folder(console, library)
+    runs = list_runs(root)
+    run = _choose_run(console, root, runs, run_id)
+    try:
+        plan = plan_undo(run)
+    except UndoError as error:
+        console.print(f"[red]{escape(str(error))}[/red]")
+        raise typer.Exit(code=1) from None
+
+    print_undo_plan(console, plan)
+    if not plan.to_trash and not plan.folders:
+        console.print("Nothing to undo.")
+        return
+    question = (
+        f"Undo run {run.run_id}, moving {count(len(plan.to_trash), 'copy', 'copies')} "
+        "to the trash folder?"
+    )
+    if not typer.confirm(question, default=False):
+        console.print("Nothing was changed.")
+        return
+    result = execute_undo(plan)
+    print_undo_result(console, plan, result)
+
+
+def _choose_run(console: Console, root: Path, runs: list[RunInfo], run_id: str | None) -> RunInfo:
+    if not runs:
+        console.print(f"[red]No runs have been logged in[/red] {escape(str(root))}")
+        raise typer.Exit(code=1)
+    if run_id is None:
+        not_undone = [run for run in runs if run.undo != "done"]
+        if not not_undone:
+            console.print("Every run in this library has already been undone.")
+            raise typer.Exit(code=1)
+        return not_undone[-1]
+    for run in runs:
+        if run.run_id == run_id.strip():
+            return run
+    console.print(
+        f"[red]No run called {escape(run_id)}.[/red] See them with: shelftidy history "
+        f'"{escape(str(root))}"',
+        highlight=False,
+    )
+    raise typer.Exit(code=1)
 
 
 def _make_plan(
