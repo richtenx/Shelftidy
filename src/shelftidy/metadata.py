@@ -9,7 +9,7 @@ and the first one that has a value wins:
    ``Frank Herbert/Dune`` or ``Frank Herbert/Dune/2 - Dune Messiah``
 4. otherwise the detail is unknown, and the template shows e.g. "Unknown Author"
 
-With ``--online``, **Open Library** is asked afterwards (see ``add_online_details``).
+Then **Open Library** is asked, unless ``--offline`` (see ``add_online_details``).
 It fills in details that are still missing, and tidies titles and authors that were
 only guessed from names, but it never overrules your tags.
 
@@ -148,7 +148,7 @@ def _from_parent_folders(found: FoundBook, root: Path, known: dict[str, str]) ->
     return {"author": normalise_author(above[-1])}
 
 
-# --- Open Library (only with --online) ---
+# --- Open Library (skipped with --offline) ---
 
 #: Finds a book on Open Library from its title and author (OpenLibrary.find_work).
 FindWork = Callable[[str, str | None], Work | None]

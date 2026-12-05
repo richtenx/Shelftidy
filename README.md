@@ -132,7 +132,7 @@ shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{tit
    picked apart into title, series and number.
 2. The book's folder or file name, such as `Frank Herbert - Dune 02 - Dune Messiah (1969)`.
 3. Its parent folders, such as `Frank Herbert/Dune/` for the author and series.
-4. With `--online`, [Open Library](https://openlibrary.org) (see below).
+4. [Open Library](https://openlibrary.org), unless you add `--offline` (see below).
 
 **Extras travel with their book.** A cover, `.cue`, `.nfo` or `.pdf` next to a loose
 book goes with it when its name matches the book. A book folder moves with everything
@@ -142,13 +142,14 @@ in it.
 are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves (like
 `CON`) are changed, and paths too long for Windows are flagged.
 
-## Looking books up online (`--online`)
+## Looking books up online
 
-Add `--online` to `scan`, `preview` or `organise` to also look each book up on
-[Open Library](https://openlibrary.org), a free, open catalogue of books:
+`scan`, `preview` and `organise` also look each book up on
+[Open Library](https://openlibrary.org), a free, open catalogue of books. To keep
+everything on your computer, add `--offline`:
 
 ```
-shelftidy scan "D:\Audiobooks" --online
+shelftidy scan "D:\Audiobooks" --offline
 ```
 
 Open Library can:
@@ -176,8 +177,11 @@ Only each book's title and author are sent. Answers are remembered on your compu
 for 30 days, so `scan`, `preview` and `organise` only ask once, and Shelftidy asks at
 most once a second. Open Library asks programs that make many requests to include
 contact details: set the `SHELFTIDY_CONTACT` environment variable (for example to
-your email address) to send it with each request. Without `--online`, nothing is
-sent anywhere.
+your email address) to send it with each request. With `--offline`, nothing is sent
+anywhere.
+
+If Open Library can't be reached (no internet, or the site is down), Shelftidy says
+so and carries on with what your files tell it.
 
 ## Safety
 
@@ -233,7 +237,7 @@ How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
 | `tags.py` | Reads tags from the audio files |
 | `names.py` | Reads details from folder and file names |
 | `metadata.py` | Combines tags, names and parent folders (and Open Library's answers) |
-| `openlibrary.py` | Looks books up on Open Library (`--online`) |
+| `openlibrary.py` | Looks books up on Open Library |
 | `template.py`, `presets.py` | Turn a book's details into a folder path |
 | `sanitize.py` | Makes names safe on Windows and macOS |
 | `planner.py` | Works out where everything goes and spots conflicts |

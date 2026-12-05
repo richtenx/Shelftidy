@@ -38,5 +38,5 @@ jobs:
         run: |
           uv run shelftidy --version
           uv run python scripts/make_demo_library.py
-          uv run shelftidy scan sandbox/demo-library
-          uv run shelftidy preview sandbox/demo-library sandbox/organised
+          uv run shelftidy scan sandbox/demo-library --offline
+          uv run shelftidy preview sandbox/demo-library sandbox/organised --offline

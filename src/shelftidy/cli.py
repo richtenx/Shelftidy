@@ -130,9 +130,10 @@ def _example_path(template: str, book: dict[str, str]) -> str:
 OnlineOption = Annotated[
     bool,
     typer.Option(
-        "--online",
-        help="Also look books up on Open Library (openlibrary.org) to fill in missing "
-        "authors, series and genres. Sends each book's title and author there.",
+        "--online/--offline",
+        help="Look books up on Open Library (openlibrary.org) to fill in missing authors, "
+        "series and genres; only each book's title and author are sent. --offline keeps "
+        "everything on this computer.",
     ),
 ]
 
@@ -143,7 +144,7 @@ def scan(
         Path,
         typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
     ],
-    online: OnlineOption = False,
+    online: OnlineOption = True,
 ) -> None:
     """Show which books Shelftidy finds and what it works out about each one.
 
@@ -182,7 +183,7 @@ def preview(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
-    online: OnlineOption = False,
+    online: OnlineOption = True,
     csv: Annotated[
         Path | None,
         typer.Option(help="Also save the plan to this CSV file (it must not exist yet)."),
@@ -211,7 +212,7 @@ def organise(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
-    online: OnlineOption = False,
+    online: OnlineOption = True,
     move: Annotated[
         bool,
         typer.Option(
@@ -363,7 +364,7 @@ def _make_plan(
     destination: Path,
     preset: str | None,
     template: str | None,
-    online: bool = False,
+    online: bool = True,
 ) -> tuple[Path, Plan, list[scanner.Problem]]:
     """Check the options, read the library and plan: shared by preview and organise."""
     layout = _choose_template(console, preset, template)
@@ -415,7 +416,7 @@ def _existing_folder(console: Console, folder: Path) -> Path:
 
 
 def _read_library(
-    console: Console, root: Path, online: bool = False
+    console: Console, root: Path, online: bool = True
 ) -> tuple[list[Book], list[scanner.Problem]]:
     """Find the books in ``root`` and work out their details, with progress shown.
 
@@ -436,6 +437,6 @@ def _read_library(
     if online and books and library.unreachable:
         console.print(
             "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
-            "Check your internet connection, or leave out --online."
+            "Check your internet connection, or use --offline."
         )
     return books, result.problems

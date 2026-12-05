@@ -1,4 +1,4 @@
-"""Tests for openlibrary.py and the --online option.
+"""Tests for openlibrary.py and looking books up online (the default; --offline skips it).
 
 No test uses the internet (conftest.py makes sure): Open Library's answers are
 faked with ``FakeOpenLibrary``, using real (shortened) answers it gave.
@@ -293,9 +293,12 @@ def test_the_cache_file_is_replaced_whole(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["cache.json"]  # no temporary file left
 
 
-def test_default_cache_location(tmp_path):
+def test_default_cache_location():
     # conftest.py points user_cache_dir at a test folder
-    assert Cache().path == tmp_path / "cache" / "openlibrary.json"
+    from shelftidy import openlibrary
+
+    folder = Path(openlibrary.user_cache_dir("shelftidy", appauthor=False))
+    assert Cache().path == folder / "openlibrary.json"
 
 
 def test_gives_up_after_several_failures():
@@ -483,7 +486,7 @@ def test_most_common_spelling_wins_without_tags():
     assert series_of(unify_series(books)) == ["The Saga"] * 3
 
 
-# --- the --online option ---
+# --- online by default, --offline to skip ---
 
 runner = CliRunner()
 
@@ -500,32 +503,34 @@ def fake_open_library(monkeypatch):
     return fake
 
 
-def test_scan_online(make_library, fake_open_library):
+def test_scan_looks_books_up_online_by_default(make_library, fake_open_library):
     root = make_library("The Eleventh Metal.mp3", "Garth Nix - Sabriel.m4b")
-    result = runner.invoke(app, ["scan", str(root), "--online"], env={"COLUMNS": "200"})
+    result = runner.invoke(app, ["scan", str(root)], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
     assert "Brandon Sanderson  (from Open Library)" in result.output
     assert "The Old Kingdom  (from Open Library)" in result.output
     assert "Open Library 4" in result.output  # author; Sabriel's series, number, genre
 
 
-def test_scan_without_online_never_asks(make_library, fake_open_library):
+@pytest.mark.parametrize("command", ["scan", "preview", "organise"])
+def test_offline_never_asks(make_library, fake_open_library, tmp_path, command):
     root = make_library("The Eleventh Metal.mp3")
-    result = runner.invoke(app, ["scan", str(root)])
+    args = [command, str(root)] + ([str(tmp_path / "out")] if command != "scan" else [])
+    result = runner.invoke(app, [*args, "--offline"], input="n\n")
     assert fake_open_library.urls == []
     assert "Open Library" not in result.output
 
 
 def test_preview_online(make_library, fake_open_library, tmp_path):
     root = make_library("The Eleventh Metal.mp3")
-    args = ["preview", str(root), str(tmp_path / "out"), "--online"]
+    args = ["preview", str(root), str(tmp_path / "out")]
     result = runner.invoke(app, args, env={"COLUMNS": "200"})
     assert "Brandon Sanderson/The Eleventh Metal" in result.output
 
 
 def test_organise_online(make_library, fake_open_library, tmp_path):
     root = make_library("The Eleventh Metal.mp3")
-    args = ["organise", str(root), str(tmp_path / "out"), "--online"]
+    args = ["organise", str(root), str(tmp_path / "out")]
     result = runner.invoke(app, args, input="y\n")
     assert result.exit_code == 0, result.output
     assert (tmp_path / "out/Brandon Sanderson/The Eleventh Metal/The Eleventh Metal.mp3").exists()
@@ -533,9 +538,10 @@ def test_organise_online(make_library, fake_open_library, tmp_path):
 
 def test_online_answers_are_saved_between_commands(make_library, fake_open_library, tmp_path):
     root = make_library("The Eleventh Metal.mp3")
-    runner.invoke(app, ["scan", str(root), "--online"])
+    runner.invoke(app, ["scan", str(root)])
     asked = len(fake_open_library.urls)
-    runner.invoke(app, ["preview", str(root), str(tmp_path / "out"), "--online"])
+    assert asked > 0
+    runner.invoke(app, ["preview", str(root), str(tmp_path / "out")])
     assert len(fake_open_library.urls) == asked  # preview used the saved answers
 
 
@@ -548,9 +554,10 @@ def test_online_when_open_library_cant_be_reached(make_library, monkeypatch):
         lambda cache=None: OpenLibrary(cache=cache, fetch=offline, sleep=lambda s: None),
     )
     root = make_library("a b.m4b", "c d.m4b", "e f.m4b")
-    result = runner.invoke(app, ["scan", str(root), "--online"], env={"COLUMNS": "200"})
+    result = runner.invoke(app, ["scan", str(root)], env={"COLUMNS": "200"})
     assert result.exit_code == 0
     assert "Couldn't reach Open Library" in result.output
+    assert "use --offline" in result.output
     assert "Found 3 books" in result.output  # carried on without it
 
 
