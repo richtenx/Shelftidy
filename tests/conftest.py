@@ -27,3 +27,19 @@ def make_library(tmp_path: Path):
         return root
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def no_internet(tmp_path, monkeypatch):
+    """Every test: never contact the real Open Library, never touch the real cache.
+
+    Tests that need Open Library pass in a fake ``fetch`` instead.
+    """
+
+    def refuse(url):
+        raise AssertionError(f"a test tried to use the internet: {url}")
+
+    monkeypatch.setattr("shelftidy.openlibrary._fetch_json", refuse)
+    monkeypatch.setattr(
+        "shelftidy.openlibrary.user_cache_dir", lambda *args, **kwargs: str(tmp_path / "cache")
+    )

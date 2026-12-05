@@ -132,6 +132,7 @@ shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{tit
    picked apart into title, series and number.
 2. The book's folder or file name, such as `Frank Herbert - Dune 02 - Dune Messiah (1969)`.
 3. Its parent folders, such as `Frank Herbert/Dune/` for the author and series.
+4. With `--online`, [Open Library](https://openlibrary.org) (see below).
 
 **Extras travel with their book.** A cover, `.cue`, `.nfo` or `.pdf` next to a loose
 book goes with it when its name matches the book. A book folder moves with everything
@@ -140,6 +141,43 @@ in it.
 **Names are made safe** for both Windows and macOS: characters like `: ? * " < > |`
 are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves (like
 `CON`) are changed, and paths too long for Windows are flagged.
+
+## Looking books up online (`--online`)
+
+Add `--online` to `scan`, `preview` or `organise` to also look each book up on
+[Open Library](https://openlibrary.org), a free, open catalogue of books:
+
+```
+shelftidy scan "D:\Audiobooks" --online
+```
+
+Open Library can:
+
+- **find a missing author**: `The Eleventh Metal.mp3` is by Brandon Sanderson
+- **find a missing series and number**: Superior Saturday is book 6 of The Keys to the Kingdom
+- **add a genre**, for the `genre` layout
+- **tidy titles**: a tag like `F1- Assassin's Apprentice` becomes `Assassin's Apprentice`,
+  and names only guessed from file names get their proper spelling
+- **recognise a file name** like `Dune Messiah Frank Herbert` as title and author
+
+It's careful, because Open Library's data is patchy:
+
+- **Your tags win.** It fills in what's missing and tidies guesses from file names,
+  but never changes an author, series or genre that your tags give.
+- **Only sure matches count.** The author must match; without an author, the title
+  must match exactly and be more than one word (`It` could be anything).
+- **Series stay together.** If your tags say "Old Kingdom" and Open Library says "The
+  Old Kingdom" for another book, both use your spelling.
+- **No years** come from Open Library: its dates are too often those of a later
+  edition, and the year ends up in folder names.
+- Every detail it supplies is shown as `(from Open Library)` in `scan`.
+
+Only each book's title and author are sent. Answers are remembered on your computer
+for 30 days, so `scan`, `preview` and `organise` only ask once, and Shelftidy asks at
+most once a second. Open Library asks programs that make many requests to include
+contact details: set the `SHELFTIDY_CONTACT` environment variable (for example to
+your email address) to send it with each request. Without `--online`, nothing is
+sent anywhere.
 
 ## Safety
 
@@ -194,7 +232,8 @@ How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
 | `scanner.py` | Decides which files make up each book |
 | `tags.py` | Reads tags from the audio files |
 | `names.py` | Reads details from folder and file names |
-| `metadata.py` | Combines tags, names and parent folders |
+| `metadata.py` | Combines tags, names and parent folders (and Open Library's answers) |
+| `openlibrary.py` | Looks books up on Open Library (`--online`) |
 | `template.py`, `presets.py` | Turn a book's details into a folder path |
 | `sanitize.py` | Makes names safe on Windows and macOS |
 | `planner.py` | Works out where everything goes and spots conflicts |
