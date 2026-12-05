@@ -11,10 +11,12 @@ How it decides what one book is:
   its own book.
 - A folder whose subfolders are all discs (``CD1``, ``Disc 2``, ``Dune - Disk 3``...)
   is one book, discs included. A disc folder anywhere else is reported as a problem.
-- "Loose" files are audio files sitting next to other book folders, or directly in
-  the folder you scanned. .m4b/.m4a files are each their own book. .mp3-style
-  files are grouped by album tag; any without one are reported as problems,
-  because there's no telling which book they belong to.
+- "Loose" files are audio files sitting next to other book folders, directly in
+  the folder you scanned, or in a generic folder like ``Downloads`` (see
+  ``GENERIC_FOLDERS``), which is never treated as a book itself. Loose .m4b/.m4a
+  files are each their own book. Loose .mp3-style files are grouped by album tag;
+  any without one are reported as problems, because there's no telling which
+  book they belong to.
 - Hidden and system folders (``.shelftidy``, ``@eaDir``, ``$RECYCLE.BIN``...) and
   macOS ``._`` helper files are ignored.
 
@@ -36,6 +38,24 @@ SINGLE_FILE_FORMATS = {".m4b", ".m4a"}
 
 #: Folders that are never books (compared ignoring upper/lower case).
 IGNORED_FOLDERS = {"@eadir", "#recycle", "$recycle.bin", "system volume information", "__macosx"}
+
+#: Folder names that are just containers, never a book, author or series.
+GENERIC_FOLDERS = {
+    "audiobooks",
+    "audio books",
+    "audiobook",
+    "books",
+    "library",
+    "media",
+    "downloads",
+    "download",
+    "incoming",
+    "new",
+    "unsorted",
+    "complete",
+    "completed",
+    "torrents",
+}
 
 # "CD1", "Disc 2", "disk 003", "Dune - CD 1", "Dune_Disc1" (case ignored)
 _DISC_FOLDER = re.compile(r"(?i)(?:^|[\s_-])(?:cd|disc|disk)\s*\d+$")
@@ -108,16 +128,17 @@ def _scan_folder(folder: Path, root: Path, album_of: AlbumReader | None, result:
     audio = sorted((e for e in entries if e.is_file() and is_audio_file(e)), key=_sort_key)
     subfolders = sorted((e for e in entries if _is_scannable_folder(e)), key=_sort_key)
     is_root = folder == root
+    is_container = is_root or folder.name.strip().casefold() in GENERIC_FOLDERS
     audio_subfolders = [d for d in subfolders if _contains_audio(d)]
 
     # A folder whose audio subfolders are ALL discs (CD1, CD2...) is one book.
-    if not is_root and audio_subfolders and all(is_disc_folder(d) for d in audio_subfolders):
+    if not is_container and audio_subfolders and all(is_disc_folder(d) for d in audio_subfolders):
         files = tuple(sorted(_audio_files_under(folder), key=_sort_key))
         result.books.append(FoundBook("folder", folder, files))
         return
 
     if audio:
-        if is_root or audio_subfolders:
+        if is_container or audio_subfolders:
             _add_loose_files(folder, audio, album_of, result)
         else:
             _add_book_folder(folder, audio, album_of, result)

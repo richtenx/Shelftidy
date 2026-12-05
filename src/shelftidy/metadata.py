@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 from shelftidy.names import normalise_author, parse_file_name, parse_name, remove_junk
-from shelftidy.scanner import FoundBook
+from shelftidy.scanner import GENERIC_FOLDERS, FoundBook
 from shelftidy.tags import read_tags
 from shelftidy.template import FIELDS
 
@@ -31,24 +31,6 @@ Source = Literal["tags", "folder name", "file name", "parent folder"]
 
 #: A function that reads one file's tags into a dict (tags.read_tags, or a fake in tests).
 TagReader = Callable[[Path], dict[str, str]]
-
-#: Folder names that are just containers, never an author or series.
-GENERIC_FOLDERS = {
-    "audiobooks",
-    "audio books",
-    "audiobook",
-    "books",
-    "library",
-    "media",
-    "downloads",
-    "download",
-    "incoming",
-    "new",
-    "unsorted",
-    "complete",
-    "completed",
-    "torrents",
-}
 
 
 @dataclass(frozen=True)

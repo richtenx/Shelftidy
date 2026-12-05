@@ -246,3 +246,31 @@ def test_scanning_something_that_is_not_a_folder(tmp_path):
 def test_results_come_back_in_the_same_order_every_time(make_library):
     root = make_library("b/01.mp3", "A/01.mp3", "c/01.mp3")
     assert [path for _, path, _ in summary(scan(root), root)] == ["A", "b", "c"]
+
+
+# --- generic container folders (Downloads, Audiobooks...) ---
+
+
+def test_generic_folder_with_one_m4b_is_not_a_book_itself(make_library):
+    # Otherwise the whole Downloads folder (and everything in it) would be moved.
+    root = make_library("Downloads/phm_final_v2.m4b", "Downloads/receipt.pdf")
+    assert summary(scan(root), root) == [("files", "Downloads", ["Downloads/phm_final_v2.m4b"])]
+
+
+def test_generic_folder_names_ignore_case(make_library):
+    root = make_library("AUDIOBOOKS/Dune.m4b")
+    assert [kind for kind, _, _ in summary(scan(root), root)] == ["files"]
+
+
+def test_mp3s_in_a_generic_folder_are_loose(make_library):
+    root = make_library("Downloads/01.mp3", "Downloads/02.mp3")
+    result = scan(root)
+    assert result.books == []
+    assert problems(result, root) == ["Downloads"]
+
+
+def test_disc_folders_in_a_generic_folder_are_problems(make_library):
+    root = make_library("Downloads/CD1/01.mp3", "Downloads/CD2/01.mp3")
+    result = scan(root)
+    assert result.books == []
+    assert problems(result, root) == ["Downloads/CD1", "Downloads/CD2"]
