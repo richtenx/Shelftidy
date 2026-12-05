@@ -681,3 +681,50 @@ def test_remove_with_yes_also_removes_the_empty_folder(place):
 
 def test_remove_with_nothing_there():
     assert "nothing to remove" in invoke("dumps", "remove").output
+
+
+def test_find_dumps_prefers_whole_dumps_to_samples(tmp_path):
+    for kind in ("works", "editions", "authors"):
+        for name in (f"ol_dump_{kind}_{MONTH}.sample.txt.gz", f"ol_dump_{kind}_{MONTH}.txt.gz"):
+            (tmp_path / name).write_bytes(b"")
+    assert find_dumps([tmp_path])["works"].name == f"ol_dump_works_{MONTH}.txt.gz"
+
+
+@pytest.mark.parametrize(
+    ("limit", "threads"),
+    [("7GB", 3), ("16GB", 8), ("1GB", 1), ("500MB", 1), ("8 GiB", 4), ("lots", 2)],
+)
+def test_threads_follow_the_memory_limit(limit, threads, monkeypatch):
+    monkeypatch.setattr(dumps.os, "cpu_count", lambda: 12)
+    assert dumps.threads_for(limit) == threads
+
+
+def test_threads_never_exceed_the_cores(monkeypatch):
+    monkeypatch.setattr(dumps.os, "cpu_count", lambda: 2)
+    assert dumps.threads_for("64GB") == 2
+
+
+def test_build_shows_each_stage_and_how_long_it_took(place):
+    result = invoke(
+        "dumps", "build", str(FIXTURES), "--folder", str(place), "--memory-limit", "4GB"
+    )
+    assert "Building with up to 4GB of memory and 2 threads" in result.output
+    assert "Reading authors: " in result.output
+    assert "Writing the local copy: " in result.output
+
+
+def test_a_failed_build_says_which_stage_and_what_to_try(place, monkeypatch):
+    def runs_out(con, files, min_editions, keep_english, sample, stage):
+        stage("Counting editions")
+        raise MemoryError("Out of Memory Error: failed to allocate data")
+
+    monkeypatch.setattr(dumps, "_transform", runs_out)
+    result = invoke("dumps", "build", str(FIXTURES), "--folder", str(place), code=1)
+    assert "failed while counting editions" in result.output
+    assert "--memory-limit 4GB" in result.output
+    assert not (place / DB_NAME).exists()
+
+
+@pytest.mark.parametrize(("limit", "expected"), [("8GB", "2GB"), ("2GB", "1GB"), ("lots", "1GB")])
+def test_writing_uses_less_memory(limit, expected):
+    assert dumps.export_memory_limit(limit) == expected

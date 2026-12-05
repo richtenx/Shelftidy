@@ -193,27 +193,30 @@ def download_sample(dump: Dump, folder: Path, lines: int, opener: Opener | None 
 
 
 def find_dumps(paths: Iterable[Path]) -> dict[str, Path]:
-    """The newest dump of each kind among ``paths`` (files, or folders to look in)."""
-    found: dict[str, tuple[str, Path]] = {}
+    """The newest dump of each kind among ``paths`` (files, or folders to look in).
+
+    A whole dump beats a sample (``--sample``) of the same month.
+    """
+    found: dict[str, tuple[tuple[str, bool], Path]] = {}
     for path in paths:
         candidates = sorted(path.iterdir()) if path.is_dir() else [path]
         for file in candidates:
             match = DUMP_NAME.match(file.name)
             if match and file.is_file():
-                kind, month = match["kind"], match["month"]
-                if kind not in found or month > found[kind][0]:
-                    found[kind] = (month, file)
+                kind, rank = match["kind"], (match["month"], not match["sample"])
+                if kind not in found or rank > found[kind][0]:
+                    found[kind] = (rank, file)
     missing = [kind for kind in REQUIRED if kind not in found]
     if missing:
         raise DumpError(
             f"Couldn't find the {_and(missing)} dump{'s' if len(missing) > 1 else ''}. "
             "They're called like ol_dump_works_2026-11-30.txt.gz."
         )
-    months = {found[kind][0] for kind in REQUIRED}
+    months = {found[kind][0][0] for kind in REQUIRED}
     if len(months) > 1:
         raise DumpError(
             "The dumps are from different months ("
-            + ", ".join(f"{kind} {found[kind][0]}" for kind in REQUIRED)
+            + ", ".join(f"{kind} {found[kind][0][0]}" for kind in REQUIRED)
             + "). Use files from one month."
         )
     return {kind: file for kind, (_, file) in found.items()}
@@ -288,6 +291,33 @@ def default_memory_limit() -> str:
     return f"{max(1, memory // 2 // 1_000_000_000)}GB"
 
 
+def threads_for(memory_limit: str) -> int:
+    """How many threads building uses: about one per 2 GB of ``memory_limit``.
+
+    Each thread needs its own memory for grouping and joining, so with many cores
+    and little memory, fewer threads finish where many run out of memory.
+    """
+    size = _gigabytes(memory_limit)
+    if size is None:
+        return 2
+    return max(1, min(os.cpu_count() or 1, int(size // 2)))
+
+
+def export_memory_limit(memory_limit: str) -> str:
+    """The memory DuckDB may keep while the local copy is written: a quarter of the
+    limit, at least 1 GB."""
+    size = _gigabytes(memory_limit)
+    return f"{max(1, int((size or 4) // 4))}GB"
+
+
+def _gigabytes(memory_limit: str) -> float | None:
+    """ "8GB" -> 8.0, "500MB" -> 0.5; None if it isn't written like that."""
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([KMGT]i?B)\s*$", memory_limit, re.I)
+    if not match:
+        return None
+    return float(match[1]) * {"K": 1e-6, "M": 1e-3, "G": 1, "T": 1000}[match[2][0].upper()]
+
+
 # --- building ---
 
 
@@ -326,16 +356,23 @@ def build(
     month = DUMP_NAME.match(files["works"].name)["month"]
     building.unlink(missing_ok=True)
     temp.mkdir(exist_ok=True)
+    limit = memory_limit or default_memory_limit()
+    # On disk, not in memory: DuckDB moves what doesn't fit in ``limit`` to disk.
     con = duckdb.connect(
+        str(temp / "build.duckdb"),
         config={
-            "memory_limit": memory_limit or default_memory_limit(),
-            "temp_directory": str(temp),
+            "memory_limit": limit,
+            "threads": threads_for(limit),
+            "temp_directory": str(temp / "spill"),
             "preserve_insertion_order": "false",
-        }
+        },
     )
     try:
         _transform(con, files, min_editions, keep_english, sample, stage)
         stage("Writing the local copy")
+        # Writing streams one batch at a time: DuckDB needs less memory now, and
+        # what it frees is left for SQLite and the rest of the computer.
+        con.execute(f"SET memory_limit = '{export_memory_limit(limit)}'")
         rows = _export(con, building, month, min_editions, keep_english, sample, on_rows)
         con.close()
         os.replace(building, target)  # all or nothing
@@ -351,7 +388,8 @@ def build(
 def _source(path: Path | None, sample: int | None) -> str:
     """SQL reading a dump: five tab-separated columns per line, the last one JSON."""
     if path is None:
-        return "(SELECT NULL::VARCHAR AS type, NULL::VARCHAR AS json WHERE false)"
+        nothing = "NULL::VARCHAR"
+        return f"(SELECT {nothing} AS type, {nothing} AS key, {nothing} AS json WHERE false)"
     location = str(path).replace("'", "''")
     reader = (
         f"read_csv('{location}', delim='\t', quote='', escape='', header=false, "
@@ -363,28 +401,32 @@ def _source(path: Path | None, sample: int | None) -> str:
 
 
 def _transform(con, files, min_editions, keep_english, sample, stage) -> None:
+    """Turn the dumps into DuckDB tables, one stage at a time.
+
+    The tables are kept on disk (in the temporary folder), and each step only
+    needs a little memory per row: the biggest steps are a plain scan of the
+    editions and a count of them per work, which DuckDB can do partly on disk.
+    Details (subjects, series texts, author names) are gathered only for the
+    works that are kept.
+    """
     src = {kind: _source(files.get(kind), sample) for kind in KINDS}
     stage("Reading authors")
     con.execute(f"""
         CREATE TABLE authors AS
-        SELECT json_extract_string(json, '$.key') AS key,
-               json_extract_string(json, '$.name') AS name
+        SELECT key, json_extract_string(json, '$.name') AS name
         FROM {src["authors"]} WHERE type = '/type/author'
     """)
     stage("Reading series and genre names")
     con.execute(f"""
         CREATE TABLE named AS
-        SELECT type, json_extract_string(json, '$.key') AS key,
-               json_extract_string(json, '$.name') AS name,
+        SELECT type, key, json_extract_string(json, '$.name') AS name,
                json_extract_string(json, '$.tag_type') AS tag_type
         FROM {src["other"]} WHERE type IN ('/type/series', '/type/tag')
     """)
-    stage("Counting editions (the biggest file: this takes the longest)")
+    stage("Reading editions (the biggest file: this takes the longest)")
     con.execute(f"""
-        CREATE TABLE edition_stats AS
-        SELECT work, count(*) AS editions, bool_or(english) AS english,
-               list(series) FILTER (WHERE series IS NOT NULL) AS series_texts
-        FROM (
+        CREATE TABLE editions AS
+        SELECT * FROM (
             SELECT json_extract_string(json, '$.works[0].key') AS work,
                    coalesce(list_contains(list_transform(
                        TRY_CAST(json_extract(json, '$.languages') AS JSON[]),
@@ -392,15 +434,27 @@ def _transform(con, files, min_editions, keep_english, sample, stage) -> None:
                        AS english,
                    TRY_CAST(json_extract(json, '$.series') AS VARCHAR[]) AS series
             FROM {src["editions"]} WHERE type = '/type/edition'
-        )
-        WHERE work IS NOT NULL
-        GROUP BY work
+        ) WHERE work IS NOT NULL
+    """)
+    stage("Counting editions")
+    con.execute("""
+        CREATE TABLE edition_stats AS
+        SELECT work, count(*) AS editions, bool_or(english) AS english
+        FROM editions GROUP BY work
     """)
     stage("Reading works")
+    if min_editions > 0:
+        english = "true" if keep_english else "false"
+        wanted = f"""AND key IN (
+            SELECT work FROM edition_stats
+            WHERE editions >= {int(min_editions)} OR ({english} AND english))"""
+    else:
+        wanted = ""  # every work
     con.execute(f"""
-        CREATE TABLE works AS
-        SELECT * FROM (
-            SELECT json_extract_string(json, '$.key') AS key,
+        CREATE TABLE kept AS
+        SELECT w.*, coalesce(e.editions, 0) AS edition_count
+        FROM (
+            SELECT key,
                    json_extract_string(json, '$.title') AS title,
                    list_filter(list_transform(
                        TRY_CAST(json_extract(json, '$.authors') AS JSON[]),
@@ -410,19 +464,21 @@ def _transform(con, files, min_editions, keep_english, sample, stage) -> None:
                    json_extract_string(json, '$.series[0].series.key') AS series_key,
                    json_extract_string(json, '$.series[0].position') AS series_position,
                    TRY_CAST(json_extract(json, '$.genres') AS VARCHAR[]) AS genre_keys
-            FROM {src["works"]} WHERE type = '/type/work'
-        ) WHERE title IS NOT NULL AND trim(title) <> ''
-    """)
-    stage("Choosing which works to keep")
-    english = "true" if keep_english else "false"
-    con.execute(f"""
-        CREATE TABLE kept AS
-        SELECT w.*, coalesce(e.editions, 0) AS edition_count, e.series_texts
-        FROM works AS w LEFT JOIN edition_stats AS e ON e.work = w.key
-        WHERE coalesce(e.editions, 0) >= {int(min_editions)}
-           OR ({english} AND coalesce(e.english, false))
+            FROM {src["works"]} WHERE type = '/type/work' {wanted}
+        ) AS w
+        LEFT JOIN edition_stats AS e ON e.work = w.key
+        WHERE w.title IS NOT NULL AND trim(w.title) <> ''
     """)
     stage("Adding author, series and genre names")
+    con.execute("""
+        CREATE TABLE kept_series_texts AS
+        SELECT work AS key, list(series) AS texts
+        FROM editions
+        WHERE len(series) > 0
+          AND work IN (SELECT key FROM kept WHERE series_key IS NULL)
+        GROUP BY work
+    """)
+    con.execute("DROP TABLE editions")  # the biggest table: not needed any more
     con.execute("""
         CREATE TABLE kept_authors AS
         SELECT u.key, list(a.name ORDER BY u.i) AS names
@@ -447,10 +503,11 @@ def _export(con, building, month, min_editions, keep_english, sample, on_rows) -
     total = con.execute("SELECT count(*) FROM kept").fetchone()[0]
     cursor = con.execute("""
         SELECT k.key, k.title, a.names, k.edition_count, s.name, k.series_position,
-               g.names, k.subjects, k.series_texts
+               g.names, k.subjects, t.texts
         FROM kept AS k
         LEFT JOIN kept_authors AS a ON a.key = k.key
         LEFT JOIN kept_genres AS g ON g.key = k.key
+        LEFT JOIN kept_series_texts AS t ON t.key = k.key
         LEFT JOIN named AS s ON s.key = k.series_key AND s.type = '/type/series'
     """)
     db = sqlite3.connect(building)
@@ -479,6 +536,7 @@ def _export(con, building, month, min_editions, keep_english, sample, on_rows) -
                 index.append((done, index_text(work[1]), index_text(" ".join(row[2] or []))))
             db.executemany("INSERT INTO works VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", works)
             db.executemany("INSERT INTO works_fts (rowid, title, authors) VALUES (?, ?, ?)", index)
+            db.commit()  # so SQLite doesn't hold the whole index in memory until the end
             if on_rows:
                 on_rows(done, total)
         info = {

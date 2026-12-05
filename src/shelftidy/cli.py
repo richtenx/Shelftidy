@@ -7,6 +7,7 @@ other modules, so this file stays thin.
 
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -1083,7 +1084,18 @@ def _build_local_copy(
             '[yellow]There\'s no "other" dump,[/yellow] so series and genre names from '
             "Open Library won't be included."
         )
+    limit = options.memory_limit or ol_dumps.default_memory_limit()
+    console.print(
+        f"[dim]Building with up to {limit} of memory and "
+        f"{count(ol_dumps.threads_for(limit), 'thread')}.[/dim]",
+        highlight=False,
+    )
+    stages = _Stages(console)
     with console.status("Building the local copy...") as status:
+
+        def on_stage(text: str) -> None:
+            stages.next(text)
+            status.update(text + "...")
 
         def on_rows(done: int, total: int) -> None:
             status.update(f"Writing the local copy: {done:,} of {total:,} works...")
@@ -1094,9 +1106,9 @@ def _build_local_copy(
                 place,
                 min_editions=options.min_editions or 0,
                 keep_english=bool(options.keep_english),
-                memory_limit=options.memory_limit,
+                memory_limit=limit,
                 sample=options.sample,
-                on_stage=lambda text: status.update(text + "..."),
+                on_stage=on_stage,
                 on_rows=on_rows,
             )
         except KeyboardInterrupt:
@@ -1105,12 +1117,23 @@ def _build_local_copy(
             raise typer.Exit(code=130) from None
         except Exception as error:  # DuckDB, SQLite or the disk: say so plainly
             status.stop()
+            during = (
+                f" while {stages.current[0].lower()}{stages.current[1:]}" if stages.current else ""
+            )
             console.print(
-                f"[red]Building the local copy failed:[/red] {escape(str(error))}\n"
+                f"[red]Building the local copy failed{during}:[/red] {escape(str(error))}\n"
                 "The old local copy (if there was one) wasn't changed.",
                 soft_wrap=True,
             )
+            if "out of memory" in str(error).casefold():
+                console.print(
+                    "It ran out of memory. Close other programs and try again, or give "
+                    "a lower limit, such as --memory-limit 4GB: it then uses the disk "
+                    "more (and takes longer).",
+                    soft_wrap=True,
+                )
             raise typer.Exit(code=1) from None
+        stages.next(None)
     console.print(
         f"[green]Built the local copy:[/green] {result.rows:,} works, "
         f"{human_size(result.size)}, from the dumps of {result.month}.\n"
@@ -1118,6 +1141,33 @@ def _build_local_copy(
         highlight=False,
         soft_wrap=True,
     )
+
+
+class _Stages:
+    """Prints each finished stage of a build with how long it took."""
+
+    def __init__(self, console: Console) -> None:
+        self.console = console
+        self.current: str | None = None
+        self.started = time.monotonic()
+
+    def next(self, text: str | None) -> None:
+        now = time.monotonic()
+        if self.current:
+            self.console.print(
+                f"[dim]{escape(self.current)}: {_duration(now - self.started)}[/dim]",
+                highlight=False,
+            )
+        self.current, self.started = text, now
+
+
+def _duration(seconds: float) -> str:
+    """5 -> "5 seconds", 150 -> "2.5 minutes", 5400 -> "1.5 hours"."""
+    if seconds < 90:
+        return f"{seconds:.0f} seconds"
+    if seconds < 5400:
+        return f"{seconds / 60:.1f} minutes"
+    return f"{seconds / 3600:.1f} hours"
 
 
 def _tidy_dumps(console: Console, paths: list[Path], yes: bool, keep: bool | None) -> None:
