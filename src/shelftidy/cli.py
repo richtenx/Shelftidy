@@ -15,6 +15,8 @@ from rich.markup import escape
 from rich.progress import DownloadColumn, Progress
 
 from shelftidy import __version__, scanner
+from shelftidy.bookcache import BookCache
+from shelftidy.changelog import open_in_text_editor, write_change_log
 from shelftidy.display import (
     count,
     free_space,
@@ -29,9 +31,9 @@ from shelftidy.display import (
 )
 from shelftidy.executor import execute, same_drive
 from shelftidy.export import write_plan_csv
-from shelftidy.metadata import Book, add_online_details, describe_book
+from shelftidy.metadata import Book, add_online_details, describe_book, unify_series
 from shelftidy.openlibrary import Cache, OpenLibrary
-from shelftidy.planner import Plan, make_plan
+from shelftidy.planner import BookPlan, Move, Plan, make_plan
 from shelftidy.presets import (
     DEFAULT_PRESET,
     EXAMPLE_BOOKS,
@@ -206,6 +208,16 @@ def preview(
         console.print(f"Saved the plan to {escape(str(csv))} ({rows} rows).", highlight=False)
 
 
+OpenLogOption = Annotated[
+    bool,
+    typer.Option(
+        "--open-log/--no-open-log",
+        help="When done, open the change log (a text file saying what was changed) in "
+        "Notepad, or TextEdit on a Mac.",
+    ),
+]
+
+
 @app.command()
 def organise(
     source: SourceArg,
@@ -220,6 +232,7 @@ def organise(
             help="Move the files instead of copying them (undo puts them back).",
         ),
     ] = False,
+    open_log: OpenLogOption = True,
 ) -> None:
     """Copy (or with --move, move) your audiobooks into tidy folders.
 
@@ -266,6 +279,8 @@ def organise(
         task = progress.add_task(f"{verb[:-1]}ing...", total=size)
         result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n), move=move)
     print_run_result(console, result, moved=move)
+    _remember_organised(result.books_done, plan.destination, online)
+    _show_change_log(console, result.log_path, open_log)
     if result.errors:
         raise typer.Exit(code=1)
 
@@ -304,6 +319,7 @@ def undo(
             show_default=False,
         ),
     ] = None,
+    open_log: OpenLogOption = True,
 ) -> None:
     """Undo an organise run: shows what would happen, then asks first.
 
@@ -335,6 +351,46 @@ def undo(
         return
     result = execute_undo(plan)
     print_undo_result(console, plan, result)
+    _show_change_log(console, run.log_path, open_log)
+
+
+@app.command("log")
+def change_log(
+    library: LibraryArg,
+    run_id: Annotated[
+        str | None,
+        typer.Argument(
+            help="Which run (see `shelftidy history`). [default: the latest]",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Open a run's change log in Notepad (TextEdit on a Mac).
+
+    The change log is a text file saying what the run copied or moved, and where
+    to, any problems, and whether it has been undone. It's kept next to the run's
+    log, in LIBRARY/.shelftidy/runs/RUN_ID.txt.
+    """
+    console = Console()
+    root = _existing_folder(console, library)
+    runs = list_runs(root)
+    if runs and run_id is None:
+        run = runs[-1]
+    else:
+        run = _choose_run(console, root, runs, run_id)
+    _show_change_log(console, run.log_path, open_it=True)
+
+
+def _show_change_log(console: Console, log_path: Path, open_it: bool) -> None:
+    """Write (or rewrite) a run's change log, say where it is, and maybe open it."""
+    try:
+        path = write_change_log(log_path)
+    except OSError as error:
+        console.print(f"[yellow]Couldn't write the change log:[/yellow] {escape(str(error))}")
+        return
+    console.print(f"The change log is in {escape(str(path))}", highlight=False, soft_wrap=True)
+    if open_it and not open_in_text_editor(path):
+        console.print("Couldn't open it automatically: open that file in any text editor.")
 
 
 def _choose_run(console: Console, root: Path, runs: list[RunInfo], run_id: str | None) -> RunInfo:
@@ -420,23 +476,75 @@ def _read_library(
 ) -> tuple[list[Book], list[scanner.Problem]]:
     """Find the books in ``root`` and work out their details, with progress shown.
 
-    With ``online``, Open Library is asked too (see metadata.add_online_details).
+    Books seen before, unchanged, are remembered (see bookcache.py) instead of being
+    worked out again. With ``online``, the others are looked up on Open Library too
+    (see metadata.add_online_details).
     """
     with console.status("Looking for audiobooks..."):
         result = scanner.scan(root, album_of=read_album)
-    books = []
+    remembered = BookCache()
+    books: list[Book] = []
+    fresh: list[int] = []  # which books had to be worked out this time
+    library = None
     with Progress(transient=True, console=console) as progress:
         for found in progress.track(result.books, description="Reading tags..."):
-            books.append(describe_book(found, root))
-        if online and books:
+            details = remembered.get(found.files, root, online)
+            if details is None:
+                fresh.append(len(books))
+                books.append(describe_book(found, root))
+            else:
+                books.append(Book(found, details))
+        if online and fresh:
             cache = Cache()
             library = OpenLibrary(cache)
-            task = progress.add_task("Looking books up on Open Library...", total=len(books))
-            books = add_online_details(books, library.find_work, lambda: progress.advance(task))
+            task = progress.add_task("Looking books up on Open Library...", total=len(fresh))
+            looked_up = add_online_details(
+                [books[i] for i in fresh], library.find_work, lambda: progress.advance(task)
+            )
+            for i, book in zip(fresh, looked_up, strict=True):
+                books[i] = book
+            books = unify_series(books)
             cache.save()
-    if online and books and library.unreachable:
+    # Remember the new ones, unless Open Library couldn't be asked about them.
+    if not (library and library.unreachable):
+        for i in fresh:
+            remembered.put(books[i].found.files, root, online, books[i].details)
+    remembered.save()
+
+    if len(fresh) < len(books):
+        known = len(books) - len(fresh)
+        console.print(
+            f"[dim]{count(known, 'book')} remembered from before (unchanged), "
+            "so not read again.[/dim]"
+        )
+    if library and library.busy:
+        console.print(
+            "[yellow]Open Library is busy and asked Shelftidy to wait, so some books "
+            "weren't looked up.[/yellow] Try again later, or use --offline."
+        )
+    elif library and library.unreachable:
         console.print(
             "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
             "Check your internet connection, or use --offline."
         )
     return books, result.problems
+
+
+def _remember_organised(books_done: list[BookPlan], destination: Path, online: bool) -> None:
+    """Remember each organised book in its new place, so the tidy library scans quickly."""
+    remembered = BookCache()
+    for book_plan in books_done:
+        new_files = [_new_place(file, book_plan.moves) for file in book_plan.book.found.files]
+        if all(new_files):
+            remembered.put(new_files, destination, online, book_plan.book.details)
+    remembered.save()
+
+
+def _new_place(file: Path, moves: list[Move]) -> Path | None:
+    """Where ``file`` went: moved itself, or inside a folder that was moved."""
+    for move in moves:
+        if move.source == file:
+            return move.target
+        if move.source in file.parents:
+            return move.target / file.relative_to(move.source)
+    return None

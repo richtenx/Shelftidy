@@ -88,6 +88,7 @@ shelftidy undo "D:\Library" 20261205-060628        # or a particular one
 | [`shelftidy preview`](#preview) | Shows where every book would go, and any conflicts | No |
 | [`shelftidy organise`](#organise) | Shows the preview, asks, then copies (or moves) the books | Yes, after you type `y` |
 | [`shelftidy history`](#history) | Lists the `organise` runs done in a library | No |
+| [`shelftidy log`](#log) | Opens a run's change log in Notepad: what was copied or moved, and where | No |
 | [`shelftidy undo`](#undo) | Undoes a run; shows what it will do and asks first | Yes, after you type `y` |
 | [`shelftidy presets`](#presets) | Lists the folder layouts, or tries out your own | No |
 | [`shelftidy --version`](#version-and-help) | Shows which version you have | No |
@@ -145,6 +146,9 @@ shelftidy organise "D:\Audiobooks" "D:\Library" --offline             # without 
 
 Use the same `--preset` or `--template` you previewed with, so you get what you saw.
 
+When it's done, the [change log](#log) opens in Notepad (TextEdit on a Mac). Add
+`--no-open-log` to leave it closed; it's still saved.
+
 ### history
 
 `shelftidy history LIBRARY` lists the `organise` runs done into `LIBRARY` (the
@@ -156,12 +160,27 @@ many files, whether it has been undone, and which folder the books came from.
 shelftidy history "D:\Library"
 ```
 
+### log
+
+`shelftidy log LIBRARY [RUN_ID]` opens the change log of a run (the latest, or the
+one you name) in Notepad, or TextEdit on a Mac. The change log is a plain text file
+that says, folder by folder, which files were copied or moved and where from, any
+problems, which empty folders a move removed, and whether the run has been undone.
+It's kept in `LIBRARY\.shelftidy\runs\RUN_ID.txt`. `organise` and `undo` write it
+(and open it) themselves, so you only need this command to look at it again.
+
+```
+shelftidy log "D:\Library"                      # the latest run
+shelftidy log "D:\Library" 20261205-060628      # a particular run (see `history`)
+```
+
 ### undo
 
 `shelftidy undo LIBRARY [RUN_ID]` undoes a run: the latest one, or the one you name.
 It shows what it will do and asks first. Undoing a move puts every file back where it
 was. Undoing a copy moves the copies into `LIBRARY\.shelftidy\trash\RUN_ID\` for you
-to delete yourself, and leaves your originals alone.
+to delete yourself, and leaves your originals alone. Afterwards the run's
+[change log](#log) opens with an "Undone" section added (`--no-open-log` to skip that).
 
 ```
 shelftidy undo "D:\Library"                      # undo the latest run
@@ -199,6 +218,8 @@ shelftidy --install-completion # let the Tab key complete commands in your termi
 | `--template "..."` | `preview`, `organise`, `presets` | Use your own folder layout; with `presets`, try one out |
 | `--csv FILE` | `preview` | Also save the plan as a spreadsheet (the file must not exist yet) |
 | `--move` | `organise` | Move the files instead of copying them (`undo` puts them back) |
+| `--open-log` | `organise`, `undo` | Open the change log in Notepad when done (this is the default) |
+| `--no-open-log` | `organise`, `undo` | Don't open the change log (it's still saved) |
 | `--install-completion` | `shelftidy` itself | Let the Tab key complete commands in your terminal |
 | `--help` | everything | Explain a command and its options |
 
@@ -265,6 +286,16 @@ shelftidy presets --template "{genre}/{author}/[{series} {series_number} - ]{tit
 book goes with it when its name matches the book. A book folder moves with everything
 in it.
 
+**Books it has seen before are remembered.** Reading every file's tags and asking
+Open Library takes time, so Shelftidy remembers each book's details on your
+computer. After `organise`, it also remembers each book in its new place. The next
+`scan`, `preview` or `organise` of the same books (including your tidy library)
+skips them and says how many it remembered. A book is read again if any of its
+files has changed (editing tags changes a file's date), moved or been renamed, or
+after Shelftidy is updated. Books not seen for 180 days are forgotten. To make
+Shelftidy forget everything, delete `books.json` in its cache folder
+(`%LOCALAPPDATA%\shelftidy\Cache` on Windows, `~/Library/Caches/shelftidy` on a Mac).
+
 **Names are made safe** for both Windows and macOS: characters like `: ? * " < > |`
 are replaced (`Dune: Messiah` becomes `Dune - Messiah`), names Windows reserves (like
 `CON`) are changed, and paths too long for Windows are flagged.
@@ -300,15 +331,36 @@ It's careful, because Open Library's data is patchy:
   edition, and the year ends up in folder names.
 - Every detail it supplies is shown as `(from Open Library)` in `scan`.
 
-Only each book's title and author are sent. Answers are remembered on your computer
-for 30 days, so `scan`, `preview` and `organise` only ask once, and Shelftidy asks at
-most once a second. Open Library asks programs that make many requests to include
-contact details: set the `SHELFTIDY_CONTACT` environment variable (for example to
-your email address) to send it with each request. With `--offline`, nothing is sent
-anywhere.
+Only each book's title and author are sent, and only for books that need it: a book
+whose tags already give its author, series and number, and genre isn't looked up at
+all, since your tags would win anyway.
 
-If Open Library can't be reached (no internet, or the site is down), Shelftidy says
-so and carries on with what your files tell it.
+Shelftidy follows [Open Library's rules](https://openlibrary.org/developers/api) for
+programs:
+
+- **One request at a time**, and at most one a second.
+- **Faster with contact details.** Open Library allows three requests a second from
+  programs that say who to contact. Set the `SHELFTIDY_CONTACT` environment variable
+  (for example to an email address) and Shelftidy sends it with each request and
+  goes three times as fast. Without it, nothing identifying you is sent.
+- **It backs off when asked.** If Open Library says it's busy, Shelftidy waits as
+  long as it asks, then goes more slowly for the rest of the run. If it's asked to
+  wait more than a minute, it stops asking, says so, and carries on with what your
+  files tell it.
+- **Answers are remembered** on your computer for 30 days, so `scan`, `preview` and
+  `organise` only ask once.
+
+To set `SHELFTIDY_CONTACT`, in PowerShell on Windows (open a new terminal afterwards):
+
+```
+[Environment]::SetEnvironmentVariable("SHELFTIDY_CONTACT", "you@example.com", "User")
+```
+
+On a Mac, add `export SHELFTIDY_CONTACT="you@example.com"` to `~/.zshrc`.
+
+With `--offline`, nothing is sent anywhere. If Open Library can't be reached (no
+internet, or the site is down), Shelftidy says so and carries on with what your
+files tell it.
 
 ## Safety
 
@@ -365,11 +417,13 @@ How the code is laid out (`src/shelftidy/`). Each step only reads the disk until
 | `names.py` | Reads details from folder and file names |
 | `metadata.py` | Combines tags, names and parent folders (and Open Library's answers) |
 | `openlibrary.py` | Looks books up on Open Library |
+| `bookcache.py` | Remembers books already worked out, so the next run is quicker |
 | `template.py`, `presets.py` | Turn a book's details into a folder path |
 | `sanitize.py` | Makes names safe on Windows and macOS |
 | `planner.py` | Works out where everything goes and spots conflicts |
 | `executor.py` | Copies or moves the files, logging every step |
 | `undo.py`, `runlog.py` | Read the logs to show history and undo runs |
+| `changelog.py` | Writes the change log a person can read, and opens it |
 | `cli.py`, `display.py`, `export.py` | The commands, what they print, and the CSV export |
 
 ## Licence

@@ -1,19 +1,24 @@
 """Look books up on Open Library (https://openlibrary.org), a free, open book catalogue.
 
-Only used with ``--online``. For each book, Shelftidy sends the title and author it
+Used unless ``--offline`` is given. For each book, Shelftidy sends the title and author it
 has worked out (nothing else) to Open Library's search, and gets back what Open
 Library knows: the proper title and author, series and number, and genre.
 (Not the year: its catalogue has too many stray dates, and the year ends up in
 folder names.)
 
-Being polite to a free service:
+Being polite to a free service, following https://openlibrary.org/developers/api:
 
-- At most one request per second.
-- Answers are remembered on this computer for 30 days (see ``Cache``), so running
-  scan, then preview, then organise only asks once.
+- One request at a time, never several at once.
 - Requests say they come from Shelftidy. If the SHELFTIDY_CONTACT environment
   variable is set (e.g. to an email address), it's added, as Open Library asks of
   programs that make many requests.
+- At most one request per second, or three with contact details: Open Library's
+  limits for anonymous and identified programs.
+- If Open Library says it's busy (HTTP 429 or 503), Shelftidy waits as long as it
+  asks (its Retry-After header), slows down for the rest of the run, and stops
+  asking if it's told to wait more than a minute.
+- Answers are remembered on this computer for 30 days (see ``Cache``), so running
+  scan, then preview, then organise only asks once.
 
 Open Library's data is patchy, so ``find_work`` only returns a match it's confident
 about (see ``_pick``). If Open Library can't be reached, lookups just return
@@ -31,7 +36,9 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +50,13 @@ from shelftidy.names import format_number
 SEARCH_URL = "https://openlibrary.org/search.json"
 FIELDS = "key,title,author_name,edition_count,series_name,series_position,genre_name,subject"
 CACHE_DAYS = 30
-SECONDS_BETWEEN_REQUESTS = 1.0
+SECONDS_BETWEEN_REQUESTS = 1.0  # Open Library's limit: 1 request a second...
+SECONDS_BETWEEN_IDENTIFIED_REQUESTS = 0.34  # ...or 3 with contact details
+SLOWEST = 10.0  # seconds between requests, at most, after being told to slow down
+BUSY = {429, 503}  # "Too Many Requests", "Service Unavailable"
+BUSY_WAIT = 10.0  # seconds, when Open Library says it's busy but not for how long
+LONGEST_WAIT = 60.0  # asked to wait longer: stop asking for this run
+BUSY_RETRIES = 3
 TIMEOUT_SECONDS = 15
 GIVE_UP_AFTER_FAILURES = 3  # in a row: Open Library is probably unreachable
 
@@ -77,10 +90,27 @@ class OpenLibrary:
         self._fetch = fetch or _fetch_json
         self._sleep = sleep
         self._clock = clock
-        self._last_request = -SECONDS_BETWEEN_REQUESTS
+        # Seconds between requests; doubled each time Open Library says it's busy.
+        self.gap = SECONDS_BETWEEN_IDENTIFIED_REQUESTS if contact() else SECONDS_BETWEEN_REQUESTS
+        self._last_request = -SLOWEST
         self._failures = 0
-        self.unreachable = False  # True once several requests in a row have failed
+        self.unreachable = False  # True once Shelftidy has stopped asking (see below)
+        self.busy = False  # True if that's because Open Library asked it to wait
         self.requests = 0  # actually sent (not answered from the cache)
+
+    def _pace(self) -> None:
+        """Wait until it's been ``gap`` seconds since the last request started."""
+        wait = self.gap - (self._clock() - self._last_request)
+        if wait > 0:
+            self._sleep(wait)
+        self._last_request = self._clock()
+        self.requests += 1
+
+    def _failed(self) -> list[dict[str, Any]]:
+        self._failures += 1
+        if self._failures >= GIVE_UP_AFTER_FAILURES:
+            self.unreachable = True
+        return []
 
     def find_work(self, title: str, author: str | None) -> Work | None:
         """The book Open Library has for ``title`` (and ``author``), if it's sure."""
@@ -115,18 +145,23 @@ class OpenLibrary:
         if self.unreachable:
             return []
 
-        wait = SECONDS_BETWEEN_REQUESTS - (self._clock() - self._last_request)
-        if wait > 0:
-            self._sleep(wait)
-        self._last_request = self._clock()
-        self.requests += 1
-        try:
-            docs = list(self._fetch(url).get("docs", []))
-        except (OSError, ValueError):
-            self._failures += 1
-            if self._failures >= GIVE_UP_AFTER_FAILURES:
-                self.unreachable = True
-            return []
+        for attempt in range(BUSY_RETRIES + 1):
+            self._pace()
+            try:
+                docs = list(self._fetch(url).get("docs", []))
+                break
+            except urllib.error.HTTPError as error:
+                if error.code not in BUSY:
+                    return self._failed()
+                # Open Library is asking Shelftidy to back off.
+                self.gap = min(self.gap * 2, SLOWEST)
+                wait = _retry_after(error.headers)
+                if wait > LONGEST_WAIT or attempt == BUSY_RETRIES:
+                    self.unreachable = self.busy = True
+                    return []
+                self._sleep(wait)
+            except (OSError, ValueError):
+                return self._failed()
         self._failures = 0
         if self.cache is not None:
             self.cache.put(url, docs)
@@ -172,9 +207,25 @@ class Cache:
             pass  # not being able to save the cache only makes the next run slower
 
 
+def contact() -> str:
+    """Contact details to send to Open Library (SHELFTIDY_CONTACT), or ""."""
+    return os.environ.get("SHELFTIDY_CONTACT", "").strip()
+
+
 def user_agent() -> str:
-    contact = os.environ.get("SHELFTIDY_CONTACT", "").strip()
-    return f"Shelftidy/{__version__}" + (f" ({contact})" if contact else "")
+    return f"Shelftidy/{__version__}" + (f" ({contact()})" if contact() else "")
+
+
+def _retry_after(headers: Any) -> float:
+    """Seconds to wait, from a Retry-After header: "120", or a date and time."""
+    value = (headers.get("Retry-After") if headers else None) or ""
+    if value.strip().isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return BUSY_WAIT
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 def _fetch_json(url: str) -> dict[str, Any]:

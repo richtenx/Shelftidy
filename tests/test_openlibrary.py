@@ -5,6 +5,9 @@ faked with ``FakeOpenLibrary``, using real (shortened) answers it gave.
 """
 
 import json
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -14,7 +17,10 @@ from typer.testing import CliRunner
 from shelftidy.cli import app
 from shelftidy.metadata import Book, Detail, add_online_details, unify_series
 from shelftidy.openlibrary import (
+    BUSY_RETRIES,
+    BUSY_WAIT,
     CACHE_DAYS,
+    SLOWEST,
     Cache,
     OpenLibrary,
     Work,
@@ -615,3 +621,154 @@ def test_a_long_subtitle_is_left_out_if_needed():
     assert len(fake.urls) == 3  # title + author, general search, then without the subtitle
     tagged = book(title=("The Metamorphosis: A New Translation by Susan Bernofsky", "tags"))
     assert improved(tagged, work)["title"] == ("The Metamorphosis", "Open Library")
+
+
+# --- going easy on Open Library ---
+
+
+def busy(code=429, retry_after=None):
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    return urllib.error.HTTPError("url", code, "busy", headers, None)
+
+
+def answers(*replies):
+    """A fetch that gives these replies in turn (raising any that are errors)."""
+    replies = iter(replies)
+    urls = []
+
+    def fetch(url):
+        urls.append(url)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    fetch.urls = urls
+    return fetch
+
+
+def test_with_contact_details_three_requests_a_second(monkeypatch):
+    monkeypatch.setenv("SHELFTIDY_CONTACT", "me@example.com")
+    waits = []
+    ol = OpenLibrary(fetch=FakeOpenLibrary(), sleep=waits.append, clock=lambda: 100.0)
+    ol.search({"title": "a"})
+    ol.search({"title": "b"})
+    assert waits == [0.34]
+
+
+def test_without_contact_details_one_request_a_second():
+    assert OpenLibrary().gap == 1.0
+
+
+def test_busy_waits_as_asked_then_tries_again():
+    waits = []
+    fetch = answers(busy(429, "5"), {"docs": [DUNE_MESSIAH]})
+    ol = OpenLibrary(fetch=fetch, sleep=waits.append, clock=lambda: 100.0)
+    assert ol.search({"title": "Dune Messiah"}) == [DUNE_MESSIAH]
+    assert 5.0 in waits
+    assert len(fetch.urls) == 2
+    assert ol.gap == 2.0  # and slower from now on
+    assert not ol.unreachable
+
+
+def test_busy_without_saying_how_long():
+    waits = []
+    ol = OpenLibrary(fetch=answers(busy(503), {"docs": []}), sleep=waits.append)
+    ol.search({"title": "x"})
+    assert BUSY_WAIT in waits
+
+
+def test_busy_with_a_date_to_wait_until():
+    soon = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    waits = []
+    ol = OpenLibrary(fetch=answers(busy(429, soon), {"docs": []}), sleep=waits.append)
+    ol.search({"title": "x"})
+    assert any(25 < wait <= 30 for wait in waits)
+
+
+def test_told_to_wait_too_long_stops_asking():
+    later = format_datetime(datetime.now(UTC) + timedelta(hours=1), usegmt=True)
+    for retry_after in ["3600", later]:
+        fetch = answers(busy(429, retry_after))
+        ol = OpenLibrary(fetch=fetch, sleep=lambda s: None)
+        assert ol.search({"title": "x"}) == []
+        assert ol.busy and ol.unreachable
+        assert ol.search({"title": "y"}) == []
+        assert len(fetch.urls) == 1  # never asked again
+
+
+def test_still_busy_after_several_tries_stops_asking():
+    fetch = answers(*[busy(503, "1")] * 10)
+    ol = OpenLibrary(fetch=fetch, sleep=lambda s: None)
+    assert ol.search({"title": "x"}) == []
+    assert ol.busy
+    assert len(fetch.urls) == BUSY_RETRIES + 1
+
+
+def test_slowing_down_has_a_limit():
+    fetch = answers(*[busy(429, "1"), {"docs": []}] * 6)
+    ol = OpenLibrary(fetch=fetch, sleep=lambda s: None)
+    for title in "abcdef":
+        ol.search({"title": title})
+    assert ol.gap == SLOWEST
+
+
+def test_other_http_errors_are_ordinary_failures():
+    fetch = answers(busy(404), busy(500), busy(404), {"docs": []})
+    ol = OpenLibrary(fetch=fetch, sleep=lambda s: None)
+    for title in "abc":
+        assert ol.search({"title": title}) == []
+    assert ol.unreachable and not ol.busy
+    assert len(fetch.urls) == 3  # not retried
+
+
+# --- only looking up books that need it ---
+
+
+FULLY_TAGGED = {
+    "title": ("Dune Messiah", "tags"),
+    "author": ("Frank Herbert", "tags"),
+    "series": ("Dune", "tags"),
+    "series_number": ("2", "tags"),
+    "genre": ("Science Fiction", "tags"),
+}
+
+
+def looked_up(the_book):
+    asked = []
+    add_online_details([the_book], lambda title, author: asked.append(title))
+    return bool(asked)
+
+
+def test_fully_tagged_books_are_not_looked_up():
+    assert not looked_up(book(**FULLY_TAGGED))
+
+
+@pytest.mark.parametrize("missing", ["author", "series", "series_number", "genre"])
+def test_books_missing_a_detail_are_looked_up(missing):
+    details = {k: v for k, v in FULLY_TAGGED.items() if k != missing}
+    assert looked_up(book(**details))
+
+
+def test_details_only_guessed_from_names_are_looked_up():
+    assert looked_up(book(**{**FULLY_TAGGED, "series": ("Dune", "folder name")}))
+
+
+def test_progress_still_counts_skipped_books():
+    ticks = []
+    add_online_details([book(**FULLY_TAGGED)], lambda t, a: None, lambda: ticks.append(1))
+    assert ticks == [1]
+
+
+def test_scan_says_when_open_library_is_busy(make_library, monkeypatch):
+    monkeypatch.setattr(
+        "shelftidy.cli.OpenLibrary",
+        lambda cache=None: OpenLibrary(
+            cache=cache, fetch=answers(busy(429, "3600")), sleep=lambda s: None
+        ),
+    )
+    root = make_library("a b.m4b", "c d.m4b")
+    result = runner.invoke(app, ["scan", str(root)], env={"COLUMNS": "200"})
+    assert result.exit_code == 0
+    assert "Open Library is busy" in result.output
+    assert "Found 2 books" in result.output
