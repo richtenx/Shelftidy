@@ -1,0 +1,42 @@
+# Runs the tests on Windows and macOS (the two systems Shelftidy supports)
+# every time something is pushed, and for every pull request.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+
+  test:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false # show every system's result, even if one fails
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ["3.12", "3.14"] # the oldest supported and the newest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv run pytest
+      - name: Check the command works
+        run: |
+          uv run shelftidy --version
+          uv run python scripts/make_demo_library.py
+          uv run shelftidy scan sandbox/demo-library
+          uv run shelftidy preview sandbox/demo-library sandbox/organised
