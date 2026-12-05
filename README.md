@@ -2,7 +2,7 @@
 
 Shelftidy is an audiobook organiser to help users organise their audiobooks, podcasts and other audio media by author, series, genre and other categories.
 
-> **Status:** early development. It can preview and copy books into tidy folders, and undo a run; moving (instead of copying) is still to come.
+> **Status:** early development. It can preview, copy or move books into tidy folders, and undo a run.
 
 ## Usage so far
 
@@ -34,6 +34,16 @@ original files are never changed. Every file copied is recorded straight away in
 `D:\Library\.shelftidy\runs\<run id>.jsonl`, so a run can be undone later (even one
 that was interrupted).
 
+To move the files instead of copying them, add `--move`:
+
+```
+uv run shelftidy organise "D:\Audiobooks" "D:\Library" --move
+```
+
+On the same drive a move is instant and needs no extra space. To another drive, each
+file is copied first and the original is only removed once the copy is complete.
+Folders left empty by the move are removed (the folder you scanned is always kept).
+
 To see past runs, or undo one:
 
 ```
@@ -42,8 +52,8 @@ uv run shelftidy undo "D:\Library"                    # the latest run
 uv run shelftidy undo "D:\Library" 20261205-060628    # a particular run
 ```
 
-Undo also shows what it will do and asks first. It never deletes anything: the copies
-are moved into `D:\Library\.shelftidy\trash\<run id>\`, which you can empty yourself
+Undo also shows what it will do and asks first. Undoing a move puts every file back
+where it was. Undoing a copy never deletes anything: the copies are moved into `D:\Library\.shelftidy\trash\<run id>\`, which you can empty yourself
 once you're sure. A copy you've changed since is left where it is, and only empty
 folders that Shelftidy created are removed.
 

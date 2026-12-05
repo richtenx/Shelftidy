@@ -5,6 +5,7 @@ executor.py for its lines). Undoing it writes ``<run id>.undo.jsonl`` next to it
 
     {"type": "undo", "run_id": ..., "started": ...}
     {"type": "trash", "path": ..., "trash": ...}     a copy moved into the trash folder
+    {"type": "return", "source": ..., "target": ...}  a moved file put back where it was
     {"type": "skip", "path": ..., "reason": ...}     a copy left where it is, and why
     {"type": "rmdir", "path": ...}                    an empty folder Shelftidy had made
     {"type": "end", "finished": ..., "trashed": ..., "skipped": ...}

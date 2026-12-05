@@ -27,7 +27,7 @@ from shelftidy.display import (
     print_undo_plan,
     print_undo_result,
 )
-from shelftidy.executor import execute
+from shelftidy.executor import execute, same_drive
 from shelftidy.export import write_plan_csv
 from shelftidy.metadata import Book, describe_book
 from shelftidy.planner import Plan, make_plan
@@ -198,27 +198,39 @@ def organise(
     destination: DestinationArg,
     preset: PresetOption = None,
     template: TemplateOption = None,
+    move: Annotated[
+        bool,
+        typer.Option(
+            "--move",
+            help="Move the files instead of copying them (undo puts them back).",
+        ),
+    ] = False,
 ) -> None:
-    """Copy your audiobooks into tidy folders.
+    """Copy (or with --move, move) your audiobooks into tidy folders.
 
-    Shows the preview first and only copies after you type "y". Your original
-    files are never changed, and every copy is logged so the run can be undone.
+    Shows the preview first and only starts after you type "y". Every file is
+    logged as it's done, so the run can be undone with `shelftidy undo`.
     """
     console = Console()
+    verb = "Move" if move else "Copy"
     root, plan, problems = _make_plan(console, source, destination, preset, template)
     print_plan(console, plan, root, problems)
 
     ready = plan.with_status("ready")
     if not ready:
-        console.print("Nothing to copy.")
+        console.print(f"Nothing to {verb.lower()}.")
         return
     files = [f for book_plan in ready for f in moved_files(book_plan)]
     size = sum(f.stat().st_size for f in files)
+    # Moving within one drive needs no extra room; copying (or moving across drives) does.
+    needed = sum(
+        f.stat().st_size for f in files if not (move and _same_drive_as(f, plan.destination))
+    )
     free = free_space(plan.destination)
-    if free is not None and free < size:
-        console.print("[red]Not enough free space to copy. Nothing was changed.[/red]")
+    if free is not None and free < needed:
+        console.print(f"[red]Not enough free space to {verb.lower()}. Nothing was changed.[/red]")
         raise typer.Exit(code=1)
-    if _is_same_folder(root, plan.destination):
+    if not move and _is_same_folder(root, plan.destination):
         console.print(
             "[yellow]Note:[/yellow] copying within the same folder keeps the originals "
             "where they are too, so you'll have two of everything until you remove one."
@@ -226,7 +238,7 @@ def organise(
 
     console.print()
     question = (
-        f"Copy {count(len(ready), 'book')} ({count(len(files), 'file')}, {human_size(size)}) "
+        f"{verb} {count(len(ready), 'book')} ({count(len(files), 'file')}, {human_size(size)}) "
         f"to {plan.destination}?"
     )
     if not typer.confirm(question, default=False):
@@ -236,9 +248,9 @@ def organise(
     with Progress(
         *Progress.get_default_columns(), DownloadColumn(), console=console, transient=True
     ) as progress:
-        task = progress.add_task("Copying...", total=size)
-        result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n))
-    print_run_result(console, result)
+        task = progress.add_task(f"{verb[:-1]}ing...", total=size)
+        result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n), move=move)
+    print_run_result(console, result, moved=move)
     if result.errors:
         raise typer.Exit(code=1)
 
@@ -294,13 +306,15 @@ def undo(
         raise typer.Exit(code=1) from None
 
     print_undo_plan(console, plan)
-    if not plan.to_trash and not plan.folders:
+    if not plan.to_trash and not plan.to_return and not plan.folders:
         console.print("Nothing to undo.")
         return
-    question = (
-        f"Undo run {run.run_id}, moving {count(len(plan.to_trash), 'copy', 'copies')} "
-        "to the trash folder?"
-    )
+    steps = []
+    if plan.to_return:
+        steps.append(f"putting {count(len(plan.to_return), 'file')} back where they were")
+    if plan.to_trash:
+        steps.append(f"moving {count(len(plan.to_trash), 'copy', 'copies')} to the trash folder")
+    question = f"Undo run {run.run_id}, {' and '.join(steps) or 'removing empty folders'}?"
     if not typer.confirm(question, default=False):
         console.print("Nothing was changed.")
         return
@@ -347,6 +361,11 @@ def _make_plan(
     with console.status("Planning..."):
         plan = make_plan(books, layout, target)
     return root, plan, problems
+
+
+def _same_drive_as(file: Path, destination: Path) -> bool:
+    existing = next((p for p in [destination, *destination.parents] if p.exists()), destination)
+    return same_drive(file, existing)
 
 
 def _is_same_folder(a: Path, b: Path) -> bool:

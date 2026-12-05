@@ -255,22 +255,24 @@ def count(number: int, word: str, plural: str | None = None) -> str:
 # --- after organising ---
 
 
-def print_run_result(console: Console, result: RunResult) -> None:
-    """What was copied, what went wrong, and where the undo log is."""
+def print_run_result(console: Console, result: RunResult, moved: bool = False) -> None:
+    """What was copied or moved, what went wrong, and where the undo log is."""
     console.rule("[bold]Done")
     done = len(result.books_done)
     console.print(
-        f"[green]Copied {count(done, 'book')}[/green] "
+        f"[green]{'Moved' if moved else 'Copied'} {count(done, 'book')}[/green] "
         f"({count(result.files, 'file')}, {human_size(result.bytes)})."
     )
     if result.errors:
-        console.print(f"[red]{count(len(result.errors), 'book')} could not be copied:[/red]")
+        what = "moved" if moved else "copied"
+        console.print(f"[red]{count(len(result.errors), 'book')} could not be {what}:[/red]")
         for error in result.errors:
             title = error.book.book.get("title") or error.book.target.name
             console.print(f"  [red]![/red] {escape(title)}: {escape(error.message)}")
     if result.stopped_early:
         console.print(f"[red]Stopped early:[/red] {escape(result.stopped_early)}")
-    console.print("Your original files were not changed.")
+    if not moved:
+        console.print("Your original files were not changed.")
     console.print(
         f"Run [bold]{escape(result.run_id)}[/bold] was logged in {escape(str(result.log_path))}",
         highlight=False,
@@ -307,41 +309,55 @@ def print_undo_plan(console: Console, plan: UndoPlan) -> None:
     run = plan.run
     console.print(
         f"[bold]Run {escape(run.run_id)}[/bold] ({escape(run.started.replace('T', ' ')[:16])}): "
-        f"{count(run.files, 'file')} copied from {escape(run.source)}",
+        f"{count(run.files, 'file')} {'moved' if run.mode == 'move' else 'copied'} "
+        f"from {escape(run.source)}",
         highlight=False,
         soft_wrap=True,
     )
     if run.undo == "interrupted":
         console.print("[yellow]An earlier undo of this run was interrupted; carrying on.[/yellow]")
-    size = sum(item.size for item in plan.to_trash)
-    console.print(
-        f"{count(len(plan.to_trash), 'copy', 'copies')} ({human_size(size)}) would be moved to "
-        f"{escape(str(plan.trash_folder))}",
-        highlight=False,
-        soft_wrap=True,
-    )
+    if plan.to_return:
+        size = sum(item.size for item in plan.to_return)
+        console.print(
+            f"{count(len(plan.to_return), 'file')} ({human_size(size)}) would be put back "
+            "where they were"
+        )
+    if plan.to_trash or run.mode == "copy":
+        size = sum(item.size for item in plan.to_trash)
+        console.print(
+            f"{count(len(plan.to_trash), 'copy', 'copies')} ({human_size(size)}) would be "
+            f"moved to {escape(str(plan.trash_folder))}",
+            highlight=False,
+            soft_wrap=True,
+        )
     if plan.already_done:
-        console.print(f"{count(plan.already_done, 'copy', 'copies')} already in the trash")
+        console.print(f"{count(plan.already_done, 'file')} already undone")
     if plan.skipped:
         console.print(f"[yellow]{count(len(plan.skipped), 'file')} will be left alone:[/yellow]")
         _print_skipped(console, plan.skipped, plan.destination)
-    console.print("[dim]Your original files are not touched. Nothing has changed yet.[/dim]")
+    if run.mode == "copy":
+        console.print("[dim]Your original files are not touched.[/dim]")
+    console.print("[dim]Nothing has changed yet.[/dim]")
 
 
 def print_undo_result(console: Console, plan: UndoPlan, result: UndoResult) -> None:
     console.rule("[bold]Undone")
-    console.print(
-        f"[green]Moved {count(result.trashed, 'copy', 'copies')} to the trash folder[/green] "
-        f"and removed {count(result.folders_removed, 'empty folder')}."
-    )
+    if plan.to_return:
+        console.print(f"[green]Put {count(result.returned, 'file')} back where they were.[/green]")
+    if plan.to_trash or plan.run.mode == "copy":
+        console.print(
+            f"[green]Moved {count(result.trashed, 'copy', 'copies')} to the trash folder.[/green]"
+        )
+    console.print(f"Removed {count(result.folders_removed, 'empty folder')}.")
     if len(result.skipped) > len(plan.skipped):  # some failed while undoing
         console.print("[yellow]Some files could not be moved:[/yellow]")
         _print_skipped(console, result.skipped[len(plan.skipped) :], plan.destination)
-    console.print(
-        f"When you're sure, you can empty {escape(str(plan.trash_folder))} yourself.",
-        highlight=False,
-        soft_wrap=True,
-    )
+    if result.trashed:
+        console.print(
+            f"When you're sure, you can empty {escape(str(plan.trash_folder))} yourself.",
+            highlight=False,
+            soft_wrap=True,
+        )
 
 
 def _print_skipped(console: Console, skipped, destination: Path) -> None:
