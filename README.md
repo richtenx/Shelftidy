@@ -9,13 +9,25 @@ Shelftidy is an audiobook organiser to help users organise their audiobooks, pod
 ```
 uv run shelftidy scan "D:\Audiobooks"   # list the books found and what was worked out (read-only)
 uv run shelftidy presets                # see the built-in folder layouts
+
+# where every book would go, and anything in the way (read-only)
+uv run shelftidy preview "D:\Audiobooks" "D:\Library"
+uv run shelftidy preview "D:\Audiobooks" "D:\Library" --preset author-series
+uv run shelftidy preview "D:\Audiobooks" "D:\Library" --template "{author}/{title}"
+uv run shelftidy preview "D:\Audiobooks" "D:\Library" --csv plan.csv   # also save it for Excel
 ```
+
+The destination can be the same folder as the source, to tidy a library where it is.
+Books that would clash with something (a folder that already exists, two books
+aiming for the same place...) are listed as conflicts and will be skipped: Shelftidy
+never overwrites anything.
 
 To try it on a safe, made-up library first:
 
 ```
 uv run python scripts/make_demo_library.py
 uv run shelftidy scan sandbox/demo-library
+uv run shelftidy preview sandbox/demo-library sandbox/organised
 ```
 
 ## Development

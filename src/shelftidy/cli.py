@@ -15,11 +15,19 @@ from rich.markup import escape
 from rich.progress import Progress
 
 from shelftidy import __version__, scanner
-from shelftidy.display import print_scan_report
-from shelftidy.metadata import describe_book
-from shelftidy.presets import DEFAULT_PRESET, EXAMPLE_BOOKS, PRESETS
+from shelftidy.display import print_plan, print_scan_report
+from shelftidy.export import write_plan_csv
+from shelftidy.metadata import Book, describe_book
+from shelftidy.planner import make_plan
+from shelftidy.presets import (
+    DEFAULT_PRESET,
+    EXAMPLE_BOOKS,
+    PRESETS,
+    UnknownPresetError,
+    get_preset,
+)
 from shelftidy.tags import read_album
-from shelftidy.template import TemplateError, render
+from shelftidy.template import TemplateError, parse, render
 
 app = typer.Typer(
     help="Organise audiobook files into tidy folders. Always previews before changing anything.",
@@ -115,16 +123,98 @@ def scan(
     This only reads your files; it never changes anything.
     """
     console = Console()
+    root = _existing_folder(console, folder)
+    books, problems = _read_library(console, root)
+    print_scan_report(console, root, books, problems)
+
+
+@app.command()
+def preview(
+    source: Annotated[
+        Path,
+        typer.Argument(help="The folder that contains your audiobooks.", show_default=False),
+    ],
+    destination: Annotated[
+        Path,
+        typer.Argument(
+            help="Where the tidy library should be. Can be the same folder as SOURCE.",
+            show_default=False,
+        ),
+    ],
+    preset: Annotated[
+        str | None,
+        typer.Option(
+            help=f"A built-in layout (see `shelftidy presets`). [default: {DEFAULT_PRESET}]"
+        ),
+    ] = None,
+    template: Annotated[
+        str | None,
+        typer.Option(help='Your own layout instead, e.g. "{author}/{title}".'),
+    ] = None,
+    csv: Annotated[
+        Path | None,
+        typer.Option(help="Also save the plan to this CSV file (it must not exist yet)."),
+    ] = None,
+) -> None:
+    """Show where every book would go, without changing anything.
+
+    Conflicts (a folder that already exists, two books aiming for the same
+    place...) are listed with the reason; those books would be skipped.
+    """
+    console = Console()
+    layout = _choose_template(console, preset, template)
+    root = _existing_folder(console, source)
+    target = destination.expanduser().resolve()
+    if target.exists() and not target.is_dir():
+        console.print(f"[red]Not a folder:[/red] {escape(str(target))}")
+        raise typer.Exit(code=2)
+    if csv is not None and csv.exists():
+        console.print(f"[red]Won't overwrite an existing file:[/red] {escape(str(csv))}")
+        raise typer.Exit(code=2)
+
+    books, problems = _read_library(console, root)
+    with console.status("Planning..."):
+        plan = make_plan(books, layout, target)
+    print_plan(console, plan, root, problems)
+
+    if csv is not None:
+        rows = write_plan_csv(plan, csv)
+        console.print(f"Saved the plan to {escape(str(csv))} ({rows} rows).", highlight=False)
+
+
+def _choose_template(console: Console, preset: str | None, template: str | None) -> str:
+    """The layout to use: --template, --preset, or the default preset."""
+    if preset is not None and template is not None:
+        console.print("[red]Use either --preset or --template, not both.[/red]")
+        raise typer.Exit(code=2)
+    if template is not None:
+        try:
+            parse(template)  # check it before spending time scanning
+        except TemplateError as error:
+            console.print(f"[red]Problem with the template:[/red] {escape(str(error))}")
+            raise typer.Exit(code=2) from None
+        return template
+    try:
+        return get_preset(preset or DEFAULT_PRESET).template
+    except UnknownPresetError as error:
+        console.print(f"[red]{escape(str(error))}[/red]")
+        raise typer.Exit(code=2) from None
+
+
+def _existing_folder(console: Console, folder: Path) -> Path:
     root = folder.expanduser().resolve()
     if not root.is_dir():
         console.print(f"[red]Not a folder:[/red] {escape(str(root))}")
         raise typer.Exit(code=2)
+    return root
 
+
+def _read_library(console: Console, root: Path) -> tuple[list[Book], list[scanner.Problem]]:
+    """Find the books in ``root`` and work out their details, with progress shown."""
     with console.status("Looking for audiobooks..."):
         result = scanner.scan(root, album_of=read_album)
     books = []
     with Progress(transient=True, console=console) as progress:
         for found in progress.track(result.books, description="Reading tags..."):
             books.append(describe_book(found, root))
-
-    print_scan_report(console, root, books, result.problems)
+    return books, result.problems

@@ -4,13 +4,16 @@ All text that comes from your library (names, tags) goes through ``escape()``,
 because Rich would otherwise read square brackets like "[MP3]" as colour codes.
 """
 
+import shutil
 from collections import Counter
 from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
+from rich.table import Table
 
 from shelftidy.metadata import Book
+from shelftidy.planner import BookPlan, Plan
 from shelftidy.scanner import Problem
 
 # The details shown for each book, in order, with their labels.
@@ -109,3 +112,137 @@ def _relative(path: Path, root: Path) -> str:
     except ValueError:
         return str(path)
     return text if text != "." else "(the scanned folder itself)"
+
+
+# --- the preview ---
+
+
+def print_plan(console: Console, plan: Plan, source: Path, problems: list[Problem]) -> None:
+    """Show where every book would go, what's skipped and why, and a summary."""
+    console.print(f"[bold]From:[/bold]   {escape(str(source))}", highlight=False, soft_wrap=True)
+    console.print(f"[bold]To:[/bold]     {escape(str(plan.destination))}", highlight=False)
+    console.print(f"[bold]Layout:[/bold] {escape(plan.template)}", highlight=False, soft_wrap=True)
+    console.print()
+
+    ready = plan.with_status("ready")
+    if ready:
+        table = Table(title=f"Ready ({len(ready)})", title_justify="left", title_style="bold green")
+        table.add_column("#", justify="right", style="dim")
+        table.add_column("From", overflow="fold")
+        table.add_column("To", overflow="fold", style="green")
+        table.add_column("Files", justify="right")
+        table.add_column("Size", justify="right")
+        for number, book_plan in enumerate(ready, start=1):
+            files = moved_files(book_plan)
+            table.add_row(
+                str(number),
+                book_heading(book_plan.book, source),
+                escape(_relative(book_plan.target, plan.destination)),
+                str(len(files)),
+                human_size(_total_size(files)),
+            )
+        console.print(table)
+        console.print()
+
+    conflicts = plan.with_status("conflict")
+    if conflicts:
+        table = Table(
+            title=f"Conflicts: these will be skipped ({len(conflicts)})",
+            title_justify="left",
+            title_style="bold red",
+        )
+        table.add_column("From", overflow="fold")
+        table.add_column("Would go to", overflow="fold")
+        table.add_column("Why", overflow="fold", style="red")
+        for book_plan in conflicts:
+            table.add_row(
+                book_heading(book_plan.book, source),
+                escape(_relative(book_plan.target, plan.destination)),
+                escape(book_plan.reason),
+            )
+        console.print(table)
+        console.print()
+
+    if problems:
+        console.rule("[bold red]Problems found while scanning (these will be left alone)")
+        for problem in problems:
+            console.print(f"[red]![/red] [bold]{escape(_relative(problem.path, source))}[/bold]")
+            console.print(f"  {escape(problem.reason)}")
+        console.print()
+
+    _print_plan_summary(console, plan, problems)
+
+
+def _print_plan_summary(console: Console, plan: Plan, problems: list[Problem]) -> None:
+    console.rule("[bold]Summary")
+    ready = plan.with_status("ready")
+    files = [f for book_plan in ready for f in moved_files(book_plan)]
+    size = _total_size(files)
+    console.print(
+        f"[green]{_count(len(ready), 'book')} ready[/green] "
+        f"({_count(len(files), 'file')}, {human_size(size)})"
+    )
+    in_place = len(plan.with_status("in place"))
+    if in_place:
+        console.print(f"{_count(in_place, 'book')} already in the right place")
+    conflicts = len(plan.with_status("conflict"))
+    if conflicts:
+        console.print(f"[red]{_count(conflicts, 'book')} skipped because of a conflict[/red]")
+    if problems:
+        console.print(f"[red]{_count(len(problems), 'problem')} found while scanning[/red]")
+
+    free = free_space(plan.destination)
+    if ready and free is not None and free < size:
+        console.print(
+            f"[yellow]Copying needs {human_size(size)}, but only {human_size(free)} is free "
+            "there.[/yellow] (Moving within the same drive needs no extra space.)"
+        )
+    console.print("[dim]Nothing was changed: this is only a preview.[/dim]")
+
+
+def moved_files(book_plan: BookPlan) -> list[Path]:
+    """Every file the plan would copy or move for this book."""
+    files = []
+    for move in book_plan.moves:
+        if move.source.is_dir():
+            files.extend(f for f in move.source.rglob("*") if f.is_file())
+        else:
+            files.append(move.source)
+    return files
+
+
+def free_space(folder: Path) -> int | None:
+    """Free bytes on the drive ``folder`` is (or would be) on; None if unknown."""
+    for candidate in [folder, *folder.parents]:
+        if candidate.exists():
+            try:
+                return shutil.disk_usage(candidate).free
+            except OSError:
+                return None
+    return None
+
+
+def human_size(size: int) -> str:
+    """1536 -> "1.5 KB", 0 -> "0 bytes"."""
+    if size < 1024:
+        return f"{size} byte{'s' if size != 1 else ''}"
+    value = float(size)
+    for unit in ("KB", "MB", "GB", "TB"):
+        value /= 1024
+        if value < 1000 or unit == "TB":  # "1021.2 MB" reads better as "1.0 GB"
+            return f"{value:.1f} {unit}"
+    raise AssertionError("unreachable")
+
+
+def _total_size(files: list[Path]) -> int:
+    total = 0
+    for file in files:
+        try:
+            total += file.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}{'s' if number != 1 else ''}"
