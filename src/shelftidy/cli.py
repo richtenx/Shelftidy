@@ -434,7 +434,12 @@ def _read_library(
             task = progress.add_task("Looking books up on Open Library...", total=len(books))
             books = add_online_details(books, library.find_work, lambda: progress.advance(task))
             cache.save()
-    if online and books and library.unreachable:
+    if online and books and library.busy:
+        console.print(
+            "[yellow]Open Library is busy and asked Shelftidy to wait, so some books "
+            "weren't looked up.[/yellow] Try again later, or use --offline."
+        )
+    elif online and books and library.unreachable:
         console.print(
             "[yellow]Couldn't reach Open Library, so some books weren't looked up.[/yellow] "
             "Check your internet connection, or use --offline."

@@ -40,6 +40,7 @@ def no_internet(tmp_path_factory, monkeypatch):
         raise AssertionError(f"a test tried to use the internet: {url}")
 
     monkeypatch.setattr("shelftidy.openlibrary._fetch_json", refuse)
+    monkeypatch.delenv("SHELFTIDY_CONTACT", raising=False)  # the computer's own setting
     cache = tmp_path_factory.mktemp("cache")  # apart from tmp_path, which tests inspect
     monkeypatch.setattr("shelftidy.openlibrary.user_cache_dir", lambda *a, **k: str(cache))
 

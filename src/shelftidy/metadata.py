@@ -159,6 +159,8 @@ def add_online_details(
 ) -> list[Book]:
     """Improve each book with what Open Library knows about it.
 
+    - Books whose **tags already give everything** Open Library could add (author,
+      series and number, genre) aren't looked up at all.
     - Details that are still **missing** are filled in: author, series and number,
       genre.
     - A title or author that was only **guessed from a name** (not from tags) is
@@ -170,11 +172,21 @@ def add_online_details(
     improved = []
     for book in books:
         title = book.get("title")
-        work = find(title, book.get("author")) if title else None
+        work = find(title, book.get("author")) if title and _worth_looking_up(book) else None
         improved.append(_with_work(book, work) if work else book)
         if on_book:
             on_book()
     return unify_series(improved)
+
+
+def _worth_looking_up(book: Book) -> bool:
+    """False if the tags already give everything Open Library could add.
+
+    Tags always win (see ``_with_work``), so asking would change nothing, apart
+    from perhaps trimming a tagged title, which isn't worth a request.
+    """
+    wanted = ("author", "series", "series_number", "genre")
+    return any(name not in book.details or book.details[name].source != "tags" for name in wanted)
 
 
 def _with_work(book: Book, work: Work) -> Book:

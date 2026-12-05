@@ -300,15 +300,36 @@ It's careful, because Open Library's data is patchy:
   edition, and the year ends up in folder names.
 - Every detail it supplies is shown as `(from Open Library)` in `scan`.
 
-Only each book's title and author are sent. Answers are remembered on your computer
-for 30 days, so `scan`, `preview` and `organise` only ask once, and Shelftidy asks at
-most once a second. Open Library asks programs that make many requests to include
-contact details: set the `SHELFTIDY_CONTACT` environment variable (for example to
-your email address) to send it with each request. With `--offline`, nothing is sent
-anywhere.
+Only each book's title and author are sent, and only for books that need it: a book
+whose tags already give its author, series and number, and genre isn't looked up at
+all, since your tags would win anyway.
 
-If Open Library can't be reached (no internet, or the site is down), Shelftidy says
-so and carries on with what your files tell it.
+Shelftidy follows [Open Library's rules](https://openlibrary.org/developers/api) for
+programs:
+
+- **One request at a time**, and at most one a second.
+- **Faster with contact details.** Open Library allows three requests a second from
+  programs that say who to contact. Set the `SHELFTIDY_CONTACT` environment variable
+  (for example to an email address) and Shelftidy sends it with each request and
+  goes three times as fast. Without it, nothing identifying you is sent.
+- **It backs off when asked.** If Open Library says it's busy, Shelftidy waits as
+  long as it asks, then goes more slowly for the rest of the run. If it's asked to
+  wait more than a minute, it stops asking, says so, and carries on with what your
+  files tell it.
+- **Answers are remembered** on your computer for 30 days, so `scan`, `preview` and
+  `organise` only ask once.
+
+To set `SHELFTIDY_CONTACT`, in PowerShell on Windows (open a new terminal afterwards):
+
+```
+[Environment]::SetEnvironmentVariable("SHELFTIDY_CONTACT", "you@example.com", "User")
+```
+
+On a Mac, add `export SHELFTIDY_CONTACT="you@example.com"` to `~/.zshrc`.
+
+With `--offline`, nothing is sent anywhere. If Open Library can't be reached (no
+internet, or the site is down), Shelftidy says so and carries on with what your
+files tell it.
 
 ## Safety
 
