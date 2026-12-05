@@ -52,3 +52,11 @@ def no_internet(tmp_path_factory, monkeypatch):
         return OpenLibrary(cache=cache, fetch=lambda url: {"docs": []}, sleep=lambda s: None)
 
     monkeypatch.setattr("shelftidy.cli.OpenLibrary", knows_no_books)
+
+
+@pytest.fixture(autouse=True)
+def no_text_editor(monkeypatch):
+    """Every test: never really open Notepad. Commands it would have run are recorded."""
+    opened: list[list[str]] = []
+    monkeypatch.setattr("shelftidy.changelog._launch", opened.append)
+    return opened

@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.progress import DownloadColumn, Progress
 
 from shelftidy import __version__, scanner
+from shelftidy.changelog import open_in_text_editor, write_change_log
 from shelftidy.display import (
     count,
     free_space,
@@ -206,6 +207,16 @@ def preview(
         console.print(f"Saved the plan to {escape(str(csv))} ({rows} rows).", highlight=False)
 
 
+OpenLogOption = Annotated[
+    bool,
+    typer.Option(
+        "--open-log/--no-open-log",
+        help="When done, open the change log (a text file saying what was changed) in "
+        "Notepad, or TextEdit on a Mac.",
+    ),
+]
+
+
 @app.command()
 def organise(
     source: SourceArg,
@@ -220,6 +231,7 @@ def organise(
             help="Move the files instead of copying them (undo puts them back).",
         ),
     ] = False,
+    open_log: OpenLogOption = True,
 ) -> None:
     """Copy (or with --move, move) your audiobooks into tidy folders.
 
@@ -266,6 +278,7 @@ def organise(
         task = progress.add_task(f"{verb[:-1]}ing...", total=size)
         result = execute(plan, root, on_file=lambda _, n: progress.advance(task, n), move=move)
     print_run_result(console, result, moved=move)
+    _show_change_log(console, result.log_path, open_log)
     if result.errors:
         raise typer.Exit(code=1)
 
@@ -304,6 +317,7 @@ def undo(
             show_default=False,
         ),
     ] = None,
+    open_log: OpenLogOption = True,
 ) -> None:
     """Undo an organise run: shows what would happen, then asks first.
 
@@ -335,6 +349,46 @@ def undo(
         return
     result = execute_undo(plan)
     print_undo_result(console, plan, result)
+    _show_change_log(console, run.log_path, open_log)
+
+
+@app.command("log")
+def change_log(
+    library: LibraryArg,
+    run_id: Annotated[
+        str | None,
+        typer.Argument(
+            help="Which run (see `shelftidy history`). [default: the latest]",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Open a run's change log in Notepad (TextEdit on a Mac).
+
+    The change log is a text file saying what the run copied or moved, and where
+    to, any problems, and whether it has been undone. It's kept next to the run's
+    log, in LIBRARY/.shelftidy/runs/RUN_ID.txt.
+    """
+    console = Console()
+    root = _existing_folder(console, library)
+    runs = list_runs(root)
+    if runs and run_id is None:
+        run = runs[-1]
+    else:
+        run = _choose_run(console, root, runs, run_id)
+    _show_change_log(console, run.log_path, open_it=True)
+
+
+def _show_change_log(console: Console, log_path: Path, open_it: bool) -> None:
+    """Write (or rewrite) a run's change log, say where it is, and maybe open it."""
+    try:
+        path = write_change_log(log_path)
+    except OSError as error:
+        console.print(f"[yellow]Couldn't write the change log:[/yellow] {escape(str(error))}")
+        return
+    console.print(f"The change log is in {escape(str(path))}", highlight=False, soft_wrap=True)
+    if open_it and not open_in_text_editor(path):
+        console.print("Couldn't open it automatically: open that file in any text editor.")
 
 
 def _choose_run(console: Console, root: Path, runs: list[RunInfo], run_id: str | None) -> RunInfo:
