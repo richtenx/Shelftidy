@@ -26,10 +26,15 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which in
 the right Python for you. Then:
 
 ```
-uv tool install git+https://github.com/richtenx/Shelftidy
+uv tool install https://github.com/richtenx/Shelftidy/archive/refs/heads/main.zip
 ```
 
-Now `shelftidy` works in any terminal. To update later: `uv tool upgrade shelftidy`.
+Now `shelftidy` works in any terminal (open a new one if it says the command isn't
+found). Check with `shelftidy --version`.
+
+- **To update** to the latest version, run the same command with `--reinstall`:
+  `uv tool install --reinstall https://github.com/richtenx/Shelftidy/archive/refs/heads/main.zip`
+- **To remove it:** `uv tool uninstall shelftidy`
 
 ## Quick start
 
@@ -74,6 +79,35 @@ shelftidy history "D:\Library"                     # list the runs
 shelftidy undo "D:\Library"                        # undo the latest run
 shelftidy undo "D:\Library" 20261205-060628        # or a particular one
 ```
+
+## All commands
+
+| Command | What it does | Changes files? |
+|---|---|---|
+| `shelftidy scan FOLDER` | Lists every book it finds, with its details and where each came from | No |
+| `shelftidy preview SOURCE DESTINATION` | Shows where every book would go, and any conflicts | No |
+| `shelftidy organise SOURCE DESTINATION` | Shows the preview, asks, then copies (or moves) the books (`shelftidy organize` works too) | Yes, after you type `y` |
+| `shelftidy history LIBRARY` | Lists the `organise` runs done in a library | No |
+| `shelftidy undo LIBRARY [RUN_ID]` | Undoes the latest run, or the one you name; shows what it will do and asks first | Yes, after you type `y` |
+| `shelftidy presets` | Lists the folder layouts with examples | No |
+| `shelftidy --version` | Shows which version you have | No |
+| `shelftidy --help` | Lists the commands; `shelftidy COMMAND --help` explains one | No |
+
+`SOURCE` is your messy folder. `DESTINATION` is where the tidy library goes. It can be
+a new folder, an existing library, or the same folder as `SOURCE`. `LIBRARY` is a
+`DESTINATION` you've organised into before.
+
+**Options:**
+
+| Option | Works with | What it does |
+|---|---|---|
+| `--offline` | `scan`, `preview`, `organise` | Don't look books up on Open Library; nothing leaves your computer (see [Looking books up online](#looking-books-up-online)) |
+| `--online` | `scan`, `preview`, `organise` | Look books up on Open Library (this is the default) |
+| `--preset NAME` | `preview`, `organise` | Use a built-in folder layout (see [Folder layouts](#folder-layouts)) |
+| `--template "..."` | `preview`, `organise`, `presets` | Use your own folder layout; with `presets`, try one out |
+| `--csv FILE` | `preview` | Also save the plan as a spreadsheet (the file must not exist yet) |
+| `--move` | `organise` | Move the files instead of copying them (`undo` puts them back) |
+| `--install-completion` | `shelftidy` itself | Lets the Tab key complete commands in your terminal |
 
 ## Folder layouts
 
