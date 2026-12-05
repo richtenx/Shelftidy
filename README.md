@@ -26,10 +26,15 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which in
 the right Python for you. Then:
 
 ```
-uv tool install git+https://github.com/richtenx/Shelftidy
+uv tool install https://github.com/richtenx/Shelftidy/archive/refs/heads/main.zip
 ```
 
-Now `shelftidy` works in any terminal. To update later: `uv tool upgrade shelftidy`.
+Now `shelftidy` works in any terminal (open a new one if it says the command isn't
+found). Check with `shelftidy --version`.
+
+- **To update** to the latest version, run the same command with `--reinstall`:
+  `uv tool install --reinstall https://github.com/richtenx/Shelftidy/archive/refs/heads/main.zip`
+- **To remove it:** `uv tool uninstall shelftidy`
 
 ## Quick start
 
@@ -74,6 +79,128 @@ shelftidy history "D:\Library"                     # list the runs
 shelftidy undo "D:\Library"                        # undo the latest run
 shelftidy undo "D:\Library" 20261205-060628        # or a particular one
 ```
+
+## Commands
+
+| Command | What it does | Changes files? |
+|---|---|---|
+| [`shelftidy scan`](#scan) | Lists every book it finds, with its details and where each came from | No |
+| [`shelftidy preview`](#preview) | Shows where every book would go, and any conflicts | No |
+| [`shelftidy organise`](#organise) | Shows the preview, asks, then copies (or moves) the books | Yes, after you type `y` |
+| [`shelftidy history`](#history) | Lists the `organise` runs done in a library | No |
+| [`shelftidy undo`](#undo) | Undoes a run; shows what it will do and asks first | Yes, after you type `y` |
+| [`shelftidy presets`](#presets) | Lists the folder layouts, or tries out your own | No |
+| [`shelftidy --version`](#version-and-help) | Shows which version you have | No |
+| [`shelftidy --help`](#version-and-help) | Lists the commands, or explains one | No |
+
+In the examples, `D:\Audiobooks` is a messy folder and `D:\Library` is where the tidy
+library goes. On a Mac, use paths like `~/Audiobooks` and `~/Library/Audiobooks`. Put
+a path in quotes if it has spaces.
+
+### scan
+
+`shelftidy scan FOLDER` lists every book in `FOLDER`: its title, author, series,
+narrator and so on, and where each detail came from (tags, folder name, file name or
+Open Library). It ends with any problems, such as files it couldn't group into a book.
+It only reads your files.
+
+```
+shelftidy scan "D:\Audiobooks"              # look books up on Open Library too (the default)
+shelftidy scan "D:\Audiobooks" --offline    # use only what's in your files
+shelftidy scan "D:\Audiobooks" --online     # the same as the first example
+```
+
+### preview
+
+`shelftidy preview SOURCE DESTINATION` shows, as a table, where every book in
+`SOURCE` would go inside `DESTINATION`, and lists any conflicts (books that would be
+skipped, and why). `DESTINATION` can be a new folder, an existing library, or the
+same folder as `SOURCE`. It only reads your files.
+
+```
+shelftidy preview "D:\Audiobooks" "D:\Library"                        # the default layout
+shelftidy preview "D:\Audiobooks" "D:\Library" --preset author        # a built-in layout
+shelftidy preview "D:\Audiobooks" "D:\Library" --template "{author}/{title}"   # your own layout
+shelftidy preview "D:\Audiobooks" "D:\Library" --csv plan.csv         # also save the plan as a spreadsheet
+shelftidy preview "D:\Audiobooks" "D:\Audiobooks"                     # tidy a folder where it is
+shelftidy preview "D:\Audiobooks" "D:\Library" --offline              # without Open Library
+```
+
+The `--csv` file must not exist yet, so an old plan is never overwritten.
+
+### organise
+
+`shelftidy organise SOURCE DESTINATION` shows the same preview, then asks, for
+example, `Copy 16 books (387 files, 8.2 GB) to D:\Library? [y/N]`. Nothing happens
+unless you type `y`. `shelftidy organize` works too.
+
+```
+shelftidy organise "D:\Audiobooks" "D:\Library"                       # copy: your originals stay put
+shelftidy organise "D:\Audiobooks" "D:\Library" --move                # move instead of copying
+shelftidy organise "D:\Audiobooks" "D:\Library" --preset genre        # with a built-in layout
+shelftidy organise "D:\Audiobooks" "D:\Library" --template "{author}/[{series}/]{title}"
+shelftidy organise "D:\Audiobooks" "D:\Audiobooks" --move             # tidy a folder where it is
+shelftidy organise "D:\Audiobooks" "D:\Library" --offline             # without Open Library
+```
+
+Use the same `--preset` or `--template` you previewed with, so you get what you saw.
+
+### history
+
+`shelftidy history LIBRARY` lists the `organise` runs done into `LIBRARY` (the
+`DESTINATION` you organised into), oldest first. Each has a run ID like
+`20261205-060628` (the date and time it started), whether it copied or moved, how
+many files, whether it has been undone, and which folder the books came from.
+
+```
+shelftidy history "D:\Library"
+```
+
+### undo
+
+`shelftidy undo LIBRARY [RUN_ID]` undoes a run: the latest one, or the one you name.
+It shows what it will do and asks first. Undoing a move puts every file back where it
+was. Undoing a copy moves the copies into `LIBRARY\.shelftidy\trash\RUN_ID\` for you
+to delete yourself, and leaves your originals alone.
+
+```
+shelftidy undo "D:\Library"                      # undo the latest run
+shelftidy undo "D:\Library" 20261205-060628      # undo a particular run (see `history`)
+```
+
+### presets
+
+`shelftidy presets` lists the built-in folder layouts, each with examples of where
+books would go. With `--template`, it tries out a layout of your own instead (see
+[Writing your own template](#writing-your-own-template)).
+
+```
+shelftidy presets
+shelftidy presets --template "{genre}/{author}/{title}"
+shelftidy presets --template "{author}/[{series} {series_number} - ]{title}"
+```
+
+### Version and help
+
+```
+shelftidy --version            # e.g. "shelftidy 0.1.0"
+shelftidy --help               # list the commands
+shelftidy organise --help      # explain one command and its options
+shelftidy --install-completion # let the Tab key complete commands in your terminal
+```
+
+### Options at a glance
+
+| Option | Works with | What it does |
+|---|---|---|
+| `--offline` | `scan`, `preview`, `organise` | Don't look books up on Open Library; nothing leaves your computer (see [Looking books up online](#looking-books-up-online)) |
+| `--online` | `scan`, `preview`, `organise` | Look books up on Open Library (this is the default) |
+| `--preset NAME` | `preview`, `organise` | Use a built-in folder layout (see [Folder layouts](#folder-layouts)) |
+| `--template "..."` | `preview`, `organise`, `presets` | Use your own folder layout; with `presets`, try one out |
+| `--csv FILE` | `preview` | Also save the plan as a spreadsheet (the file must not exist yet) |
+| `--move` | `organise` | Move the files instead of copying them (`undo` puts them back) |
+| `--install-completion` | `shelftidy` itself | Let the Tab key complete commands in your terminal |
+| `--help` | everything | Explain a command and its options |
 
 ## Folder layouts
 
