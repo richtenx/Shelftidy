@@ -1,4 +1,4 @@
-"""The README's "All commands" section must list every command and option."""
+"""The README's "Commands" section must describe every command and option."""
 
 from pathlib import Path
 
@@ -8,13 +8,19 @@ import typer
 from shelftidy.cli import app
 
 README = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-SECTION = README.split("## All commands")[1].split("\n## ")[0]
+SECTION = README.split("\n## Commands\n")[1].split("\n## ")[0]
 COMMANDS = typer.main.get_command(app).commands
 
 
 @pytest.mark.parametrize("name", sorted(COMMANDS))
 def test_every_command_is_listed(name):
     assert f"`shelftidy {name}" in SECTION
+
+
+@pytest.mark.parametrize("name", sorted(n for n in COMMANDS if n != "organize"))
+def test_every_command_has_examples(name):
+    examples = SECTION.split(f"\n### {name}\n")[1].split("\n### ")[0]
+    assert f"\nshelftidy {name}" in examples
 
 
 @pytest.mark.parametrize(
