@@ -1,0 +1,172 @@
+"""Tests for names.py: guessing book details from folder and file names."""
+
+import pytest
+
+from shelftidy.names import (
+    NameGuess,
+    format_number,
+    normalise_author,
+    parse_file_name,
+    parse_name,
+)
+
+# Each pair is (folder name, what we expect to work out from it).
+EXAMPLES = [
+    # --- carried over from the old prototype's tests ---
+    ("Frank Herbert - Dune", NameGuess(author="Frank Herbert", title="Dune")),
+    (
+        "Frank_Herbert - Dune (Unabridged) [MP3] (1965)",
+        NameGuess(author="Frank Herbert", title="Dune", year="1965"),
+    ),
+    (
+        "Frank Herbert - Dune #02 - Dune Messiah",
+        NameGuess(author="Frank Herbert", title="Dune Messiah", series="Dune", series_number="2"),
+    ),
+    # --- the old version gave up on these; now we keep what we can ---
+    ("Dune", NameGuess(title="Dune")),
+    ("A - B - C", NameGuess(author="A", title="B - C")),
+    # --- years ---
+    ("Frank Herbert - 1965 - Dune", NameGuess(author="Frank Herbert", title="Dune", year="1965")),
+    ("Frank Herbert - Dune [1965]", NameGuess(author="Frank Herbert", title="Dune", year="1965")),
+    ("George Orwell - 1984", NameGuess(author="George Orwell", title="1984")),  # last = title
+    ("1984", NameGuess(title="1984")),
+    # --- series, written in different ways ---
+    (
+        "Brandon Sanderson - Mistborn, Book 1 - The Final Empire",
+        NameGuess(
+            author="Brandon Sanderson",
+            title="The Final Empire",
+            series="Mistborn",
+            series_number="1",
+        ),
+    ),
+    (
+        "James S. A. Corey - The Expanse Vol. 3 - Abaddon's Gate",
+        NameGuess(
+            author="James S. A. Corey",
+            title="Abaddon's Gate",
+            series="The Expanse",
+            series_number="3",
+        ),
+    ),
+    (
+        "Dune Messiah (Dune #2)",
+        NameGuess(title="Dune Messiah", series="Dune", series_number="2"),
+    ),
+    (
+        "Frank Herbert - Dune Messiah (Dune, Book 2)",
+        NameGuess(author="Frank Herbert", title="Dune Messiah", series="Dune", series_number="2"),
+    ),
+    (
+        "Robert Jordan - Wheel of Time #0.5 - New Spring",
+        NameGuess(
+            author="Robert Jordan",
+            title="New Spring",
+            series="Wheel of Time",
+            series_number="0.5",
+        ),
+    ),
+    ("Book 2 - Dune Messiah", NameGuess(title="Dune Messiah", series_number="2")),
+    ("01 - Dune", NameGuess(title="Dune", series_number="1")),  # inside a series folder
+    # --- Audiobookshelf-style names ---
+    (
+        "Vol 1 - 1994 - Wizard's First Rule {Sam Tsoutsouvas}",
+        NameGuess(
+            title="Wizard's First Rule",
+            series_number="1",
+            year="1994",
+            narrator="Sam Tsoutsouvas",
+        ),
+    ),
+    # --- narrators ---
+    (
+        "Frank Herbert - Dune (Read by Scott Brick)",
+        NameGuess(author="Frank Herbert", title="Dune", narrator="Scott Brick"),
+    ),
+    (
+        "Frank Herbert - Dune [Narrated by Scott Brick]",
+        NameGuess(author="Frank Herbert", title="Dune", narrator="Scott Brick"),
+    ),
+    # --- authors written "Last, First" ---
+    ("Herbert, Frank - Dune", NameGuess(author="Frank Herbert", title="Dune")),
+    ("Tolkien, J.R.R. - The Hobbit", NameGuess(author="J.R.R. Tolkien", title="The Hobbit")),
+    # --- "Title by Author" ---
+    ("Dune by Frank Herbert", NameGuess(author="Frank Herbert", title="Dune")),
+    ("Stand by Me", NameGuess(title="Stand by Me")),  # "Me" isn't an author
+    ("Death by Chocolate", NameGuess(title="Death by Chocolate")),
+    ("Killed by the rain in Spain", NameGuess(title="Killed by the rain in Spain")),
+    # --- messy separators and junk ---
+    ("Frank Herbert – Dune", NameGuess(author="Frank Herbert", title="Dune")),  # en dash
+    ("Frank Herbert — Dune", NameGuess(author="Frank Herbert", title="Dune")),  # em dash
+    ("Frank.Herbert.-.Dune", NameGuess(author="Frank Herbert", title="Dune")),
+    ("Frank Herbert - Dune - Unabridged", NameGuess(author="Frank Herbert", title="Dune")),
+    (
+        "Frank Herbert - Dune [B00B7NPRY8] (64k) (Audiobook) (Retail)",
+        NameGuess(author="Frank Herbert", title="Dune"),
+    ),
+    ("Spider-Man - Origins", NameGuess(author="Spider-Man", title="Origins")),  # "-" in a word
+    # --- brackets that aren't junk are kept ---
+    (
+        "Frank Herbert - Dune (Dramatised)",
+        NameGuess(author="Frank Herbert", title="Dune (Dramatised)"),
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "expected"), EXAMPLES)
+def test_parse_name(name, expected):
+    assert parse_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["", "   ", "-", " - - ", "()", "[]", "{}", "(Unabridged) [MP3]", "((", "))", "#"]
+)
+def test_strange_names_never_crash(name):
+    result = parse_name(name)
+    assert isinstance(result, NameGuess)
+
+
+def test_nothing_usable_means_unknown():
+    assert parse_name("") == NameGuess()  # every field is None, i.e. "unknown"
+    assert parse_name("(Unabridged) [MP3]") == NameGuess()
+
+
+def test_file_name_extension_removed():
+    assert parse_file_name("Frank Herbert - Dune.m4b") == NameGuess(
+        author="Frank Herbert", title="Dune"
+    )
+    assert parse_file_name("Frank Herbert - Dune.MP3").title == "Dune"  # any case
+
+
+def test_file_name_with_folder_path():
+    guess = parse_file_name("D:/Audiobooks/Frank Herbert - Dune.m4b")
+    assert guess == NameGuess(author="Frank Herbert", title="Dune")
+
+
+def test_file_name_dots_that_are_not_extensions_are_kept():
+    assert parse_file_name("Dr. Who - The Book").title == "The Book"
+    assert parse_file_name("Dr. Who - The Book").author == "Dr. Who"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Herbert, Frank", "Frank Herbert"),
+        ("Le Guin, Ursula K.", "Ursula K. Le Guin"),
+        ("Frank Herbert", "Frank Herbert"),  # already the right way round
+        ("  Frank   Herbert ", "Frank Herbert"),  # extra spaces tidied
+        ("Douglas Preston, Lincoln Child", "Douglas Preston, Lincoln Child"),  # two authors
+        ("Smith, Jones, Brown", "Smith, Jones, Brown"),  # three authors
+        ("Smith, John & Jane", "Smith, John & Jane"),
+        ("Studio, 2001", "Studio, 2001"),
+    ],
+)
+def test_normalise_author(raw, expected):
+    assert normalise_author(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("02", "2"), ("2", "2"), ("10", "10"), ("0", "0"), ("01.5", "1.5")]
+)
+def test_format_number(raw, expected):
+    assert format_number(raw) == expected
